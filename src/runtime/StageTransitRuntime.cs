@@ -15,6 +15,7 @@ public static partial class CIM2StageTransit {
  // Isolated configuration copy. Injector rebinds only this validated getter.
  public static int TimingOptions(){return (180<<1)|(45<<12);}
  static long VehicleDeparture(LineData line,int index,LineData.Vehicle vehicle,long now){
+  long busDeparture;if(BusTryVehicleDeparture(line,index,vehicle,now,out busDeparture))return busDeparture;
   if(vehicle==null || !TimingReady(line,index))return -1;
   long basis=vehicle.m_nextDeparture!=0?vehicle.m_nextDeparture:vehicle.m_departure;
   long offset=line.m_stops[index].m_timeOffset;

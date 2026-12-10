@@ -1239,6 +1239,18 @@ class AssemblyEditor:
     def hidpi_needs_upgrade(self) -> bool:
         return self.hidpi_component_info()['requires_upgrade']
 
+    def bus_timetable_enabled(self) -> bool:
+        from bus_timetable_editor import read_bus_timetable
+        return read_bus_timetable(self)
+
+    def prepare_bus_timetable_inspection(self) -> bool:
+        from bus_timetable_editor import prepare_inspection
+        return prepare_inspection(self)
+
+    def patch_bus_timetable(self, enabled: bool) -> bool:
+        from bus_timetable_editor import patch_bus_timetable
+        return patch_bus_timetable(self, enabled, EXPECTED_ASSEMBLY_SHA256, sha256, _commit_assembly_pair)
+
     def apply_hidpi_settings(self, settings: dict) -> None:
         from hidpi_editor import apply_hidpi
         apply_hidpi(self, settings, RESOURCE_ROOT, EXPECTED_ASSEMBLY_SHA256,

@@ -147,6 +147,7 @@ class EditorService:
             editor = AssemblyEditor(path)
             try:
                 from application.simulation_context import prepare_inspection
+                bus_timetable_enabled = editor.prepare_bus_timetable_inspection()
                 simulation_enabled = prepare_inspection(editor)
                 from managed_inspection import runtime_inspection
                 with runtime_inspection(editor):
@@ -174,6 +175,7 @@ class EditorService:
                                    'fixes.ui_mesh_capacity': fixes['ui_mesh_capacity'],
                                    'fixes.stage_transit': fixes['stage_transit'],
                                    'fixes.multiplayer_sync': fixes['multiplayer_sync'],
+                                   'fixes.bus_timetable': bus_timetable_enabled,
                                    'fixes.object_display': editor.object_display_settings(),
                                    'fixes.map_recovery': editor.map_recovery_settings()})
                     values.update({f'daily.{key}': schedule[key] for key in PLAN_DEFAULTS})
@@ -279,6 +281,7 @@ class EditorService:
         repair_keys = {SaveScope.MAP_FIX: 'fixes.map_recovery',
                        SaveScope.UI_FIX: 'fixes.ui_mesh_capacity',
                        SaveScope.STAGE_FIX: 'fixes.stage_transit',
+                       SaveScope.BUS_TIMETABLE_FIX: 'fixes.bus_timetable',
                        SaveScope.MULTIPLAYER_FIX: 'fixes.multiplayer_sync'}
         allowed = ({repair_keys[scope]} if scope in repair_keys else
                    frozenset(k for k in changes.dirty_keys if k.startswith('simulation.'))
@@ -307,7 +310,9 @@ class EditorService:
             desired_native = bool(snapshot.values.get('simulation.x64_enabled'))
             if dirty & {'simulation.enabled', 'simulation.x64_enabled'}:
                 desired_native = bool(values.get('simulation.enabled') and values.get('simulation.x64_enabled'))
-            native_plan = self._runtime_manager(snapshot.identity.path).prepare(desired_native,audio_enabled=bool(values.get('simulation.enabled')))
+            native_plan = (None if dirty == {'fixes.bus_timetable'} else
+                           self._runtime_manager(snapshot.identity.path).prepare(desired_native,
+                               audio_enabled=bool(values.get('simulation.enabled'))))
             backup = self._backup(snapshot.identity)
             with _staging_directory(snapshot.identity.path, '.cim2mod.transaction.') as folder:
                 work = folder / snapshot.identity.path.name
@@ -349,6 +354,12 @@ class EditorService:
 
     def _apply(self, work: Path, values: dict, dirty: frozenset[str], include_daily: bool) -> None:
         from application.simulation_context import prepare_work, patch_managed
+        bus_key = 'fixes.bus_timetable'
+        if dirty == {bus_key}:
+            self._patch_bus_timetable(work, values[bus_key])
+            return
+        prior_bus = self._patch_bus_timetable(work, False)
+        bus_enabled = values[bus_key] if bus_key in dirty else prior_bus
         prior_simulation = prepare_work(work)
         simulation_enabled = values.get('simulation.enabled', prior_simulation)
         original_meta = json.loads(_sidecar(work).read_text(encoding='utf-8')) if _sidecar(work).exists() else {}
@@ -442,6 +453,16 @@ class EditorService:
 
         if simulation_enabled:
             patch_managed(work, True)
+        if bus_enabled:
+            self._patch_bus_timetable(work, True)
+
+    @staticmethod
+    def _patch_bus_timetable(work: Path, enabled: bool) -> bool:
+        editor = AssemblyEditor(work)
+        try:
+            return editor.patch_bus_timetable(enabled)
+        finally:
+            editor.close()
 
     @staticmethod
     def _dpi_file_pair(target, sidecar):

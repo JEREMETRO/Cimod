@@ -56,6 +56,7 @@ class SaveScope(StrEnum):
     UI_FIX = 'ui_fix'
     MAP_FIX = 'map_fix'
     STAGE_FIX = 'stage_fix'
+    BUS_TIMETABLE_FIX = 'bus_timetable_fix'
     MULTIPLAYER_FIX = 'multiplayer_fix'
     SIMULATION_FIX = 'simulation_fix'
 
@@ -115,6 +116,7 @@ for key, label in (('transit.max_lines_enabled', '限制乘坐线路数'),
                    ('simulation.x64_enabled', '64位运行'),
                    ('transit.service_enabled', '按运营时间选择公交'),
                    ('fixes.stage_transit', '算路算法优化'),
+                   ('fixes.bus_timetable', '启用可自定义间隔、支持上下行的时刻表'),
                    ('fixes.multiplayer_sync', '多人线路同步修复'),
                    ('fixes.object_display', '对象显示修复'),
                    ('hidpi.enabled', '高分屏适配'),
@@ -179,6 +181,8 @@ def in_scope(key: str, scope: SaveScope, include_daily_plan: bool) -> bool:
         return key == 'fixes.map_recovery'
     if scope == SaveScope.STAGE_FIX:
         return key == 'fixes.stage_transit'
+    if scope == SaveScope.BUS_TIMETABLE_FIX:
+        return key == 'fixes.bus_timetable'
     if scope == SaveScope.MULTIPLAYER_FIX:
         return key == 'fixes.multiplayer_sync'
     if scope == SaveScope.SIMULATION_FIX:
@@ -276,7 +280,7 @@ def validate_draft(snapshot: EditorSnapshot, raw: dict[str, str | bool],
         values[key] = value
         dirty.add(key)
     daily_dirty = any(is_daily_key(key) for key in dirty)
-    if (values.get('autosave.daily_enabled') is True
+    if (scope != SaveScope.BUS_TIMETABLE_FIX and values.get('autosave.daily_enabled') is True
             and values.get('autosave.auto_city', True) is False
             and not values.get('autosave.city_name')
             and not any(issue.key == 'autosave.city_name' for issue in issues)):

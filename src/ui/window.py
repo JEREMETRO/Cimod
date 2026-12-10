@@ -6,7 +6,7 @@ import uuid
 from PySide6.QtCore import Qt, Signal, QSignalBlocker
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QHBoxLayout, QLabel, QListWidget,
-    QMainWindow, QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget, QLineEdit,
+    QMainWindow, QMenu, QPushButton, QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget, QLineEdit,
 )
 from application.editor_session import EditorSession
 from application.settings_schema import EditorSnapshot, SaveScope
@@ -129,6 +129,15 @@ class ModifierWindow(QMainWindow):
         self.save_button.setProperty('class', 'primaryButton')
         self.save_button.clicked.connect(lambda: self.saveScopeRequested.emit('all_changes'))
         footer.addWidget(self.save_button)
+        self.save_options = QToolButton(self)
+        self.save_options.setObjectName('saveOptionsButton')
+        self.save_options.setText(copy.SAVE_OPTIONS)
+        self.save_options.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        save_menu = QMenu(self.save_options)
+        self.save_bus_action = save_menu.addAction(copy.BUS_TIMETABLE_FIX['confirm'])
+        self.save_bus_action.triggered.connect(lambda: self.saveScopeRequested.emit(SaveScope.BUS_TIMETABLE_FIX.value))
+        self.save_options.setMenu(save_menu)
+        footer.addWidget(self.save_options)
         layout.addLayout(footer)
         self.activate_page('preferences')
         self.path_label.textChanged.connect(lambda *_: self.refresh_state())
@@ -226,6 +235,9 @@ class ModifierWindow(QMainWindow):
                                            'fixes.stage_transit_requires_upgrade',
                                            'fixes.multiplayer_sync_requires_upgrade')))
         self.save_button.setEnabled(writable and not self._busy and save_available)
+        bus_dirty = valid and 'fixes.bus_timetable' in self.session.active_dirty_keys
+        self.save_options.setVisible(bus_dirty)
+        self.save_options.setEnabled(writable and not self._busy and bus_dirty)
         self.restore_button.setEnabled(writable and not self._busy and self._backup is not None)
         self.restore_button.setToolTip('' if self._backup is not None else copy.NO_BACKUP)
         self.select_button.setEnabled(not self._busy and not self._closing)
@@ -336,7 +348,7 @@ class ModifierWindow(QMainWindow):
         changes = self.session.validate(scope)
         if isinstance(changes, tuple):
             issue = changes[0]
-            page = 'preferences' if issue.key.startswith('weights.') else 'transit' if issue.key.startswith('transit.') or issue.key == 'fixes.stage_transit' else 'repairs' if issue.key.startswith(('fixes.', 'autosave.')) else 'daily'
+            page = 'preferences' if issue.key.startswith('weights.') else 'transit' if issue.key.startswith('transit.') or issue.key in ('fixes.stage_transit', 'fixes.bus_timetable') else 'repairs' if issue.key.startswith(('fixes.', 'autosave.')) else 'daily'
             self.activate_page(page)
             self._pages[page].focus_issue(issue)
             self.state_label.setText(copy.INVALID)

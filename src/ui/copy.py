@@ -6,6 +6,7 @@ DAILY_GROUPS = ('时间安排', '活动生成', '活动组合')
 SELECT_FILE = '选择文件…'
 CHANGE_FILE = '更换…'
 SAVE_ALL = '保存全部更改'
+SAVE_OPTIONS = '保存选项'
 RESTORE_BACKUP = '恢复备份…'
 SAVE_ITEM = '保存此项'
 NO_FILE = '请选择游戏文件'
@@ -25,6 +26,8 @@ NO_BACKUP = '此文件没有可恢复的备份。'
 STAGE_FIX = {'title': '算路算法优化', 'confirm': SAVE_ITEM,
              'upgrade': '现有补丁待升级。保持勾选并保存即可启用算路算法优化。'}
 HIDPI_FIX = {'title': '高分屏适配'}
+BUS_TIMETABLE_FIX = {'description': '设置各交通方式线路的服务时段、班距、车型或编组。双车库线路分别设置上下行。',
+                     'confirm': '保存线路排班设置'}
 FIXES = {
     'ui_mesh_capacity': {
         'title': '界面绘制修复', 'toggle': '启用界面绘制修复',

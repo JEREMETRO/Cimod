@@ -138,7 +138,7 @@ public static partial class CIM2ArrivalMargin {
   }
   foreach(var item in action.m_endSegments) {
    S node=item.m_segment;
-   if(node==null || item.m_offset<0 || !SegmentAllowed(action,node) || (node.m_typeMask & action.m_requiredMask)!=action.m_requiredMask)continue;
+   if(node==null || item.m_offset<0 || !Allowed(bans,node,null) || !SegmentAllowed(action,node) || (node.m_typeMask & action.m_requiredMask)!=action.m_requiredMask)continue;
    ulong ride=node.m_length,walk=(ulong)item.m_offset;
    ulong cost=SearchAdd(SearchWeight(action,node,ride+32768),walk);
    object group=node.m_groupObject;

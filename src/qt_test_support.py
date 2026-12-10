@@ -30,7 +30,7 @@ def synthetic_session():
         'daily.enabled': True, 'daily.chain_mode': 'template',
         'fixes.ui_mesh_capacity': False, 'fixes.map_recovery': False,
         'fixes.stage_transit': False, 'fixes.multiplayer_sync': False,
-        'fixes.object_display': False,
+        'fixes.object_display': False, 'fixes.bus_timetable': False,
     })
     values.update({f'daily.{key}': value for key, value in PLAN_DEFAULTS.items()})
     values.update({f'daily.{key}': value for key, value in ACTIVITY_PROBABILITY_DEFAULTS.items()})

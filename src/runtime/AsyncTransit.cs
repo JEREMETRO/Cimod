@@ -79,6 +79,7 @@ public static partial class CIM2ArrivalMargin {
   return basis-7*Day+(long)pattern.Phases[position%count]+(position/count)*(7*Day);
  }
  public static long NextBoard(LineData line,int index,long arrival,int gap,int buffer) {
+  long busBoard;if(BusTryNextBoard(line,index,arrival,gap,buffer,out busBoard))return busBoard;
   if(!Ready(line,index) || line.m_timeTables==null || arrival<0)return -1;
   long offset=line.m_stops[index].m_timeOffset;
   if(arrival<offset)return -1;

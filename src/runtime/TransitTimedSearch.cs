@@ -281,7 +281,7 @@ public static partial class CIM2ArrivalMargin {
   long access=offset<0?(-(long)offset-1)/2:0;
   TransportPathSegment previous=null;
   for(int i=0;i<path.Length;i++){
-   var node=path[i] as TransportPathSegment;if(node==null || !TimingReady(node.m_line,node.m_stopIndex))return ulong.MaxValue;
+   var node=path[i] as TransportPathSegment;if(node==null || !PassengerSegmentAllowed(node) || !PassengerTransitionAllowed(previous,node) || !TimingReady(node.m_line,node.m_stopIndex))return ulong.MaxValue;
    bool continuing=previous!=null && previous.m_line==node.m_line && previous.m_stopIndex+1==node.m_stopIndex;
    long walked=previous==null?access:0,walkStart=time;
    if(previous!=null){
@@ -293,7 +293,7 @@ public static partial class CIM2ArrivalMargin {
    }
    if(!TimingAdd(ref time,TimingWalk(walked,state)))return ulong.MaxValue;long ready=time;
    if(!continuing){long board=useJobMemo?BoardFor(action,node.m_line,node.m_stopIndex,time,gap,buffer):NextBoard(node.m_line,node.m_stopIndex,time,gap,buffer);if(board<0)return ulong.MaxValue;time=board;}
-   int next=node.m_stopIndex+1;if(!TimingReady(node.m_line,next))return ulong.MaxValue;
+   int next=node.m_stopIndex+1;if(!TimingNextReady(node.m_line,node.m_stopIndex))return ulong.MaxValue;
    long duration=node.m_line.m_stops[next].m_timeOffset-node.m_line.m_stops[node.m_stopIndex].m_timeOffset;
    long boardTime=time;
    if(!TimingAdd(ref time,duration))return ulong.MaxValue;
@@ -304,7 +304,7 @@ public static partial class CIM2ArrivalMargin {
   if(action.m_endSegments!=null)foreach(var item in action.m_endSegments)
    if(item.m_segment==path[path.Length-1] && item.m_offset>=0)egress=Math.Min(egress,item.m_offset/2);
   long exitStart=time;
-  if(egress==long.MaxValue || !TimingAdd(ref time,TimingWalk(egress,state)))return ulong.MaxValue;
+  if(egress==long.MaxValue || !PassengerTransitionAllowed(previous,null) || !TimingAdd(ref time,TimingWalk(egress,state)))return ulong.MaxValue;
   if(events!=null)events[path.Length]=new long[]{-1,egress,exitStart,time,time,time};
   arrival=time;ulong result=SearchAdd(TimedProxy(time-origin,state),SearchAdd(preference,boardingCharges));
   // Preserve the existing public fare/quality decomposition used by CimStats.
@@ -370,7 +370,7 @@ public static partial class CIM2ArrivalMargin {
    if(!continuing)boardings++;if(work.Maximum>0 && boardings>work.Maximum)return false;
    var view=TimedLine(work.Timing,node.m_line);int next=node.m_stopIndex+1;
    if(!continuing){long board=TimedBoard(view,node.m_stopIndex,time,work.Gap,work.Buffer);if(board<0)return false;time=board;}
-   if(view==null || node.m_stopIndex<0 || next>=view.Ready.Length || !view.Ready[node.m_stopIndex] || !view.Ready[next])return false;
+   if(!TimedRideReady(view,node.m_stopIndex))return false;
    long duration=view.Offsets[next]-view.Offsets[node.m_stopIndex];if(!TimingAdd(ref time,duration))return false;
    preference=SearchAdd(preference,TimedWorkPreference(work,node,duration));
    length=SearchAdd(length,node.m_length);var label=NewTimedLabel(work);label.Node=node;label.Next=previous;label.Groups=groups;label.Length=length;label.Walking=walking;label.Time=time;
@@ -489,7 +489,7 @@ public static partial class CIM2ArrivalMargin {
   var work=RentTimedWork();try{long origin=state.m_simulationTime.Ticks;
   var labels=work.Labels??new SearchLabelMap();var heap=work.Heap??new SearchHeap();var timing=work.Timing??new TimedLineMemo();int allocated=0;
   var ends=work.Ends??new Hashtable();
-  foreach(var item in action.m_endSegments)if(item.m_segment!=null && item.m_offset>=0)
+  foreach(var item in action.m_endSegments)if(item.m_segment!=null && item.m_offset>=0 && Allowed(bans,item.m_segment,null))
    if(!ends.ContainsKey(item.m_segment) || item.m_offset<(int)ends[item.m_segment])ends[item.m_segment]=item.m_offset;
   work.WalkHandle=walkHandle;work.CandidatePercent=RoutingCandidatePercent();work.Action=action;work.State=state;work.Bans=bans;work.Maximum=maximum;work.Gap=gap;work.Buffer=buffer;
   work.Origin=origin;work.Labels=labels;work.Heap=heap;work.Timing=timing;work.Ends=ends;if(work.Origins==null)work.Origins=new Hashtable();
@@ -514,7 +514,7 @@ public static partial class CIM2ArrivalMargin {
    long walk=TimingWalk(access/2,state);if(!TimingAdd(ref time,walk))continue;
    var view=TimedLine(timing,node.m_line);long board=TimedBoard(view,node.m_stopIndex,time,gap,buffer);int next=node.m_stopIndex+1;
    if(board<0)continue;
-   if(next>=view.Ready.Length || !view.Ready[next]){KeepUnknownTerminal(work,view,node,null,board,0,SearchAdd((ulong)access,node.m_length),1);continue;}time=board;
+   if(!TimedRideReady(view,node.m_stopIndex)){KeepUnknownTerminal(work,view,node,null,board,0,SearchAdd((ulong)access,node.m_length),1);continue;}time=board;
    long duration=view.Offsets[next]-view.Offsets[node.m_stopIndex];
    if(!TimingAdd(ref time,duration))continue;
    RelaxTimedLeg(work,node,null,time,TimedWorkPreference(work,node,duration),SearchAdd((ulong)access,node.m_length),1,0UL,ref allocated,duration,walk);
@@ -650,7 +650,7 @@ public static partial class CIM2ArrivalMargin {
     if(!continuing){long board=TimedBoard(view,node.m_stopIndex,time,gap,buffer);if(board<0)continue;time=board;}
     ulong length=SearchAdd(current.Length,SearchAdd(node.m_length,connection));
     int next=node.m_stopIndex+1;
-    if(view==null || next>=view.Ready.Length || !view.Ready[next]){if(view!=null && node.m_stopIndex>=0 && node.m_stopIndex<view.Ready.Length && view.Ready[node.m_stopIndex])KeepUnknownTerminal(work,view,node,current,time,prefixPreference,length,groups);continue;}
+    if(!TimedRideReady(view,node.m_stopIndex)){if(view!=null && node.m_stopIndex>=0 && node.m_stopIndex<view.Ready.Length && view.Ready[node.m_stopIndex])KeepUnknownTerminal(work,view,node,current,time,prefixPreference,length,groups);continue;}
     long duration=view.Offsets[next]-view.Offsets[node.m_stopIndex];
     if(!TimingAdd(ref time,duration))continue;
     ulong preference=SearchAdd(prefixPreference,TimedWorkPreference(work,node,duration));
@@ -864,6 +864,7 @@ public static partial class CIM2ArrivalMargin {
  // Access timing is request-scoped. The caller must exclusively own the offline action, as for V2.
  const int UnsupportedAccessEvent=8;
  public static int RoutingAccessTimingVersion(){return 4;}
+ public static int RoutingDirectionalTimetableVersion(){return BusRoutingAvailable()?1:0;}
  public static int InspectTimedChoicesV3(object walk,object access,A action,int maximum,int gap,int buffer,int limit,
     out S[][] sampled,out S[][] delivered,out double[][] sampledMetrics,out long[][][] deliveredEvents,out ulong[][] deliveredScores){
   return InspectAccessChoices(walk,access,action,maximum,gap,buffer,limit,false,out sampled,out delivered,out sampledMetrics,out deliveredEvents,out deliveredScores);

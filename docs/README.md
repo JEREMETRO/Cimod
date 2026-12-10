@@ -1,6 +1,7 @@
 # Cimod 文档
 
 - [项目首页](../README.md)、[使用指南](usage.md)与[常见问题](troubleshooting.md)
+- [0.3.4 时刻表与兼容范围](releases/0.3.4-acceptance.md)
 - [0.3.3 变更与验证范围](releases/0.3.3-acceptance.md)
 - [开发](DEVELOPMENT.md)、[架构](architecture.md)与[发布](RELEASING.md)
 - [地图恢复](map-recovery-ui.md)、[多人同步](multiplayer-sync-repair.md)与[模拟优化](simulation-optimization.md)

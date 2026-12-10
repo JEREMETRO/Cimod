@@ -39,7 +39,7 @@ def ensure_routing_runtime(module, enabled):
     from arrival_patch import routing_runtime_version, _refresh_released_routing
     version=routing_runtime_version(module)
     if version=='current':return False
-    if version in ('0.2.7','0.2.8','0.2.9','boarding','selection','0.3.2','access-v3','access-v4','access-v4-cohort'):return _refresh_released_routing(module, version)
+    if version in ('0.2.7','0.2.8','0.2.9','boarding','selection','0.3.2','access-v3','access-v4','access-v4-cohort','0.3.3'):return _refresh_released_routing(module, version)
     if not enabled:return False
 
     from model_settings import TRANSIT_FIRST_DEPARTURE_BUFFER_DEFAULT, TRANSIT_SERVICE_GAP_DEFAULT

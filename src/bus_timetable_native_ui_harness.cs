@@ -1,0 +1,632 @@
+using System;
+using System.Reflection;
+using System.Runtime.Serialization;
+using CIM2.Bus;
+
+internal static class BusTimetableNativeUiHarness
+{
+    private static void Check(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    public static int Main()
+    {
+        try
+        {
+            Run();
+            return 0;
+        }
+        catch (Exception error)
+        {
+            System.Console.Error.WriteLine(error);
+            return 1;
+        }
+    }
+
+    private static void Run()
+    {
+        float[] centers = BusTimetableWindow.FooterCenters();
+        float dropdown = BusTimetableWindow.FooterDropdownWidth / 2f;
+        Check(centers.Length == 5 && centers[0] - dropdown == -384 && centers[4] + 65 == 384
+            && centers[1] - 52 - (centers[0] + dropdown) == 10
+            && centers[2] - dropdown - (centers[1] + 52) == 10
+            && centers[3] - 65 - (centers[2] + dropdown) == 10
+            && centers[4] - 65 - (centers[3] + 65) == 10,
+            "The footer must fill the window with equal dropdowns and consistent gaps.");
+        CheckOvernightApplyMessages();
+        CheckConfirmationLayout();
+        int minutes;
+        Check(TimetableValue.TryRead("24:00", TimetableValue.End, out minutes) && minutes == 1440,
+            "Midnight at the end of the operating day was lost.");
+        Check(TimetableValue.TryRead("24:20", TimetableValue.End, out minutes) && minutes == 1460,
+            "Overnight input did not preserve the day offset.");
+        Check(!TimetableValue.TryRead("24:20", TimetableValue.Start, out minutes),
+            "A service period can start outside its operating day.");
+        Check(!TimetableValue.TryRead("06:60", TimetableValue.End, out minutes),
+            "Invalid minutes were accepted.");
+        Check(!TimetableValue.TryRead("+7", TimetableValue.Interval, out minutes),
+            "A signed value was accepted as a minute interval.");
+        Check(TimetableValue.Format(TimetableValue.End, 1460) == "00:20",
+            "The editor must display overnight departures using the ordinary clock.");
+        Check(TimetableValue.Format(TimetableValue.End, 1440) == "00:00",
+            "The end of the operating day must display midnight.");
+        Check(TimetableValue.Step(TimetableValue.End, 0, -1) == 1439,
+            "The end-time down arrow must wrap midnight back to 23:59.");
+        Check(BusTimetablePreview.FormatDeparture(1444 * Calendar.TicksPerMinute) == "00:04",
+            "The preview must display ordinary clock times.");
+        Check(BusTimetablePreview.FormatDeparture(422 * Calendar.TicksPerMinute + TimeSpan.TicksPerSecond * 30) == "07:02:30",
+            "Preview rounded an exact imported single departure.");
+        var previewDay = new DaySchedule(Direction.Down, 0, new[] {
+            ServicePeriod.Single(360 * Calendar.TicksPerMinute).WithVehiclePreference(3, 0),
+            ServicePeriod.Single(386 * Calendar.TicksPerMinute).WithVehiclePreference(2, 0),
+            ServicePeriod.Single(394 * Calendar.TicksPerMinute).WithVehiclePreference(1, 0),
+            ServicePeriod.Single(420 * Calendar.TicksPerMinute),
+            ServicePeriod.Single(1444 * Calendar.TicksPerMinute).WithVehiclePreference(3, 0) });
+        string[][] hourRows = BusTimetablePreview.BuildHourRows(Calendar.ExpandDay(previewDay), 3);
+        Check(hourRows.Length == 3 && hourRows[0][0] == "06" && hourRows[0][1] == "00L  26M  34S"
+            && hourRows[1][0] == "07" && hourRows[1][1] == "00"
+            && hourRows[2][0] == "00" && hourRows[2][1] == "04L", "Hourly preview grouping, fleet suffix, or overnight order changed.");
+        hourRows = BusTimetablePreview.BuildHourRows(Calendar.ExpandDay(previewDay), 2);
+        Check(hourRows[1][0] == "" && hourRows[1][1] == "34S", "Wrapped hour rows must not repeat the hour.");
+        int[] weekday = {20,10,15,20,20,15,10,15,20};
+        int[] weekend = {30,20,20,15,15,15,15,20,30};
+        for (int day = 0; day < 7; day++) {
+            ServicePeriod[] defaults = Calendar.CreateOperatingDefaults(day);
+            Check(defaults.Length == 10 && defaults[0].IntervalMinutes == 0 && defaults[1].StartMinute == 360
+                && defaults[9].EndMinute == 1320, "Default operating bounds must be 06:00 to 22:00.");
+            for (int i = 1; i < 10; i++) Check(defaults[i].IntervalMinutes == (day >= 1 && day <= 5 ? weekday : weekend)[i-1],
+                "Incorrect default headway.");
+        }
+        var input = new BusTimetableBinding();
+        Check(!input.LegacyMode && input.SecondaryDepotIndex == -1,
+            "An unconfigured line did not open in the new single-depot editor.");
+        Check(typeof(UnityEngine.MonoBehaviour).IsAssignableFrom(typeof(BusTimetableWindow)),
+            "Editor is not a native Unity component.");
+        var departureLabel = (UILabel)FormatterServices.GetUninitializedObject(typeof(UILabel));
+        departureLabel.lineWidth = 24;
+        departureLabel.color = new UnityEngine.Color(0.502f, 0.502f, 0.502f, 1);
+        BusTimetablePreview.ApplyDepartureAppearance(departureLabel, new UnityEngine.Color(1, 1, 1, 1));
+        Check(departureLabel.lineWidth == 354 && departureLabel.color.r == 1 && departureLabel.color.a == 1,
+            "The preview inherited the narrow grey native hour label style.");
+        Check(typeof(BusTimetableWindow).GetMethod("BlocksMapSelection", BindingFlags.Public | BindingFlags.Static)
+            .ReturnType == typeof(bool), "The native map-selection guard does not expose a boolean hook.");
+        CheckDraft(input);
+        CheckIndependentPeriods();
+        CheckDynamicPeriods();
+        CheckGroupedImbalance();
+        CheckSingleTemplateIntoDual();
+        CheckDefaultTemplateSelection();
+        CheckDefaultMenuIdentity();
+        CheckSingleTemplateDraftHasNoHiddenUp();
+        CheckTemplateStartingPointAndWindowBounds();
+        CheckNativeTemplateRenameContract();
+        CheckFullDayPreviewCapacity();
+        Check(BusTimetableWindow.ValidTemplateName("一二三四五六") &&
+            !BusTimetableWindow.ValidTemplateName("一二三四五六七"),
+            "Template name validation must accept six Chinese characters and reject seven.");
+        CheckGroupedTrainPreferences();
+        CheckClockDisplayKeepsOvernightBounds();
+        CheckHeadwayKeepsActualServiceBounds();
+        CheckHeadwayKeepsSourceAndOvernightBounds();
+        CheckHeadwayKeepsSourceGapWithinContinuousService();
+        System.Console.WriteLine("Native timetable UI types compiled against original game references; input and preview checks passed.");
+    }
+
+    private static void CheckHeadwayKeepsSourceGapWithinContinuousService()
+    {
+        long minute = Calendar.TicksPerMinute;
+        ServicePeriod period = ServicePeriod.Imported(0, 360, 10, new[] {
+            new LegacyDeparture(0, 4, 3833, 0), new LegacyDeparture(5 * minute, 4, 3833, 0),
+            new LegacyDeparture(240 * minute, 4, 3833, 0), new LegacyDeparture(245 * minute, 4, 3833, 0),
+            new LegacyDeparture(10 * minute, 2, 0, 1), new LegacyDeparture(140 * minute, 2, 0, 1),
+            new LegacyDeparture(250 * minute, 2, 0, 1)
+        });
+        LegacyDeparture[] rows = period.WithTiming(0, 360, 10, false, false).LegacyDepartures;
+        bool firstClose = false;
+        bool secondOpen = false;
+        bool bridgingDeparture = false;
+        foreach (LegacyDeparture row in rows)
+        {
+            if (row.LegacyTableIndex == 0)
+            {
+                Check(row.Ticks <= 5 * minute || row.Ticks >= 240 * minute,
+                    "Another source's continuous service reopened an inactive source timetable.");
+                firstClose |= row.Ticks == 5 * minute;
+                secondOpen |= row.Ticks == 240 * minute;
+            }
+            if (row.Ticks == 230 * minute)
+                bridgingDeparture = row.LegacyTableIndex == 1 && row.PreferSize == 2;
+        }
+        Check(firstClose && secondOpen && bridgingDeparture,
+            "A source's re-opening or closing departure was lost, or the active source stopped bridging the gap.");
+    }
+
+    private static void CheckHeadwayKeepsSourceAndOvernightBounds()
+    {
+        long minute = Calendar.TicksPerMinute;
+        ServicePeriod period = ServicePeriod.Imported(0, 360, 10, new[] {
+            new LegacyDeparture(30 * minute, 4, 3833, 0), new LegacyDeparture(45 * minute, 4, 3833, 0),
+            new LegacyDeparture(50 * minute, 2, 0, 1), new LegacyDeparture(58 * minute, 2, 0, 1),
+            new LegacyDeparture(1460 * minute, 4, 3833, 0), new LegacyDeparture(1482 * minute, 4, 3833, 0)
+        });
+        ServicePeriod adjusted = period.WithTiming(0, 360, 7, false, false);
+        LegacyDeparture[] rows = adjusted.LegacyDepartures;
+        Check(rows.Length == 12 && rows[0].Ticks == 30 * minute && rows[3].Ticks == 45 * minute &&
+            rows[4].Ticks == 50 * minute && rows[6].Ticks == 58 * minute,
+            "A headway edit moved a source timetable endpoint or filled a gap in service.");
+        Check(rows[7].Ticks == 1460 * minute && rows[11].Ticks == 1482 * minute &&
+            rows[7].TrainConfiguration == 3833 && rows[4].PreferSize == 2,
+            "The retimed imported departures lost their overnight offset or vehicle preferences.");
+    }
+
+    private static void CheckGroupedTrainPreferences()
+    {
+        const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+        Type window = typeof(BusTimetableWindow);
+        object editor = FormatterServices.GetUninitializedObject(window);
+        long minute = Calendar.TicksPerMinute;
+        var binding = new BusTimetableBinding();
+        binding.Down = new ServicePeriod[7][];
+        binding.Down[1] = new[] { ServicePeriod.Imported(360, 380, 5, new[] {
+            new LegacyDeparture(360 * minute, 4, 3833, 0), new LegacyDeparture(365 * minute, 2, 0, 1) }) };
+        binding.Down[2] = new[] { new ServicePeriod(362, 382, 5, 4, 1234) };
+        window.GetField("binding", Hidden).SetValue(editor, binding);
+        var pages = (Array)window.GetMethod("CreatePages", BindingFlags.NonPublic | BindingFlags.Static)
+            .Invoke(null, new object[] { binding.Down, null });
+        MethodInfo makeDraft = window.GetMethod("MakeDraft", Hidden);
+        var unchanged = (BusTimetableDraft)makeDraft.Invoke(editor, new object[] { pages, false });
+        Check(Calendar.ExpandDay(unchanged.GetDay(Direction.Down, 2))[0].Ticks == 362 * minute,
+            "Opening a weekday group applied Monday's times to Tuesday before an edit.");
+
+        object page = pages.GetValue(0, 0);
+        object row = ((Array)page.GetType().GetField("Rows", Hidden).GetValue(page)).GetValue(0);
+        Type rowType = row.GetType();
+        Check((int)rowType.GetProperty("PreferSize", Hidden).GetValue(row, null) == 4,
+            "The grouped row did not select the largest original vehicle preference.");
+        rowType.GetField("Interval", Hidden).SetValue(row, "10");
+        var edited = (BusTimetableDraft)makeDraft.Invoke(editor, new object[] { pages, false });
+        Departure[] monday = Calendar.ExpandDay(edited.GetDay(Direction.Down, 1));
+        Departure[] tuesday = Calendar.ExpandDay(edited.GetDay(Direction.Down, 2));
+        Check(monday.Length == 2 && monday[0].TrainConfiguration == 3833 && monday[1].PreferSize == 4,
+            "The period did not apply its largest original vehicle preference consistently.");
+        Check(tuesday[1].Ticks == 372 * minute && tuesday[1].TrainConfiguration == 3833,
+            "The grouped vehicle preference changed Tuesday's unaffected times.");
+
+        rowType.GetMethod("SetVehiclePreference", Hidden).Invoke(row, new object[] { 4, 9876u });
+        edited = (BusTimetableDraft)makeDraft.Invoke(editor, new object[] { pages, false });
+        Check(Calendar.ExpandDay(edited.GetDay(Direction.Down, 1))[1].TrainConfiguration == 9876 &&
+            Calendar.ExpandDay(edited.GetDay(Direction.Down, 2))[1].TrainConfiguration == 9876,
+            "An explicit custom train selection did not apply to the whole weekday group.");
+    }
+
+    private static void CheckClockDisplayKeepsOvernightBounds()
+    {
+        const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+        Type window = typeof(BusTimetableWindow);
+        object editor = FormatterServices.GetUninitializedObject(window);
+        var binding = new BusTimetableBinding();
+        binding.Down = new ServicePeriod[7][];
+        binding.Down[1] = new[] { new ServicePeriod(1260, 1460, 20, 3, 0) };
+        window.GetField("binding", Hidden).SetValue(editor, binding);
+        var pages = (Array)window.GetMethod("CreatePages", BindingFlags.NonPublic | BindingFlags.Static)
+            .Invoke(null, new object[] { binding.Down, null });
+        object row = ((Array)pages.GetValue(0, 0).GetType().GetField("Rows", Hidden)
+            .GetValue(pages.GetValue(0, 0))).GetValue(0);
+        Check((string)row.GetType().GetField("End", Hidden).GetValue(row) == "00:20",
+            "The overnight row leaked its internal day offset into the input field.");
+        row.GetType().GetField("Interval", Hidden).SetValue(row, "10");
+        var draft = (BusTimetableDraft)window.GetMethod("MakeDraft", Hidden)
+            .Invoke(editor, new object[] { pages, false });
+        Check(draft.GetDay(Direction.Down, 1).Periods[0].EndMinute == 1460,
+            "A headway-only edit lost the overnight end after clock-only display.");
+        row.GetType().GetField("End", Hidden).SetValue(row, "00:30");
+        draft = (BusTimetableDraft)window.GetMethod("MakeDraft", Hidden)
+            .Invoke(editor, new object[] { pages, false });
+        Check(draft.GetDay(Direction.Down, 1).Periods[0].EndMinute == 1470,
+            "Editing a clock-only end did not infer the next operating day.");
+    }
+
+    private static void CheckHeadwayKeepsActualServiceBounds()
+    {
+        const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+        Type window = typeof(BusTimetableWindow);
+        object editor = FormatterServices.GetUninitializedObject(window);
+        long minute = Calendar.TicksPerMinute;
+        long first = 325 * minute + TimeSpan.TicksPerSecond * 30;
+        long last = 358 * minute + TimeSpan.TicksPerSecond * 30;
+        var binding = new BusTimetableBinding();
+        binding.Down = new ServicePeriod[7][];
+        binding.Down[1] = new[] { ServicePeriod.Imported(0, 360, 12, new[] {
+            new LegacyDeparture(first, 2, 0, 0), new LegacyDeparture(340 * minute, 2, 0, 0),
+            new LegacyDeparture(last, 2, 0, 0) }) };
+        window.GetField("binding", Hidden).SetValue(editor, binding);
+        var pages = (Array)window.GetMethod("CreatePages", BindingFlags.NonPublic | BindingFlags.Static)
+            .Invoke(null, new object[] { binding.Down, null });
+        object page = pages.GetValue(0, 0);
+        object row = ((Array)page.GetType().GetField("Rows", Hidden).GetValue(page)).GetValue(0);
+        Type rowType = row.GetType();
+        MethodInfo makeDraft = window.GetMethod("MakeDraft", Hidden);
+        rowType.GetField("Interval", Hidden).SetValue(row, "17");
+        var draft = (BusTimetableDraft)makeDraft.Invoke(editor, new object[] { pages, false });
+        Departure[] departures = Calendar.ExpandDay(draft.GetDay(Direction.Down, 1));
+        Check(departures.Length == 3 && departures[0].Ticks == first &&
+            departures[1].Ticks == first + 17 * minute && departures[2].Ticks == last,
+            "Editing the headway moved exact first or last departures to the displayed service bucket edges.");
+
+        rowType.GetField("Start", Hidden).SetValue(row, "05:30");
+        draft = (BusTimetableDraft)makeDraft.Invoke(editor, new object[] { pages, false });
+        DaySchedule edited = draft.GetDay(Direction.Down, 1);
+        Check(edited.Periods[0].EndTicks == last && Calendar.ExpandDay(edited)[0].Ticks == 330 * minute,
+            "Explicitly editing the start failed to keep the unedited actual ending boundary.");
+
+        rowType.GetField("Start", Hidden).SetValue(row, "00:00");
+        rowType.GetField("End", Hidden).SetValue(row, "05:59");
+        draft = (BusTimetableDraft)makeDraft.Invoke(editor, new object[] { pages, false });
+        edited = draft.GetDay(Direction.Down, 1);
+        Check(edited.Periods[0].EndTicks == 359 * minute && Calendar.ExpandDay(edited)[0].Ticks == first,
+            "Explicitly editing the end failed to keep the unedited exact first departure.");
+    }
+
+    private static void CheckIndependentPeriods()
+    {
+        const BindingFlags PrivateStatic = BindingFlags.NonPublic | BindingFlags.Static;
+        const BindingFlags PrivateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
+        Type window = typeof(BusTimetableWindow);
+        object editor = FormatterServices.GetUninitializedObject(window);
+        var input = new BusTimetableBinding();
+        input.DualDispatch = true;
+        input.Down = new ServicePeriod[7][];
+        input.Up = new ServicePeriod[7][];
+        input.Down[1] = new[] { new ServicePeriod(360, 380, 10, 1, 0) };
+        input.Up[1] = new[] { new ServicePeriod(395, 415, 20, 2, 0), ServicePeriod.Single(450 * Calendar.TicksPerMinute) };
+        window.GetField("binding", PrivateInstance).SetValue(editor, input);
+        object pages = window.GetMethod("CreatePages", PrivateStatic).Invoke(null,
+            new object[] { input.Down, input.Up });
+        var draft = (BusTimetableDraft)window.GetMethod("MakeDraft", PrivateInstance).Invoke(editor,
+            new[] { pages, (object)false });
+        for (int day = 1; day <= 4; day++)
+        {
+            DaySchedule down = draft.GetDay(Direction.Down, day);
+            DaySchedule up = draft.GetDay(Direction.Up, day);
+            Departure[] downRows = Calendar.ExpandDay(down);
+            Departure[] upRows = Calendar.ExpandDay(up);
+            Check(downRows.Length == 3 && upRows.Length == 3,
+                "Different direction periods must balance by daily departures only.");
+            Check(down.Periods.Length == 1 && up.Periods.Length == 2,
+                "Direction period counts were coupled.");
+            Check(downRows[0].Ticks == 360 * Calendar.TicksPerMinute &&
+                downRows[2].Ticks == 380 * Calendar.TicksPerMinute &&
+                upRows[0].Ticks == 395 * Calendar.TicksPerMinute &&
+                upRows[2].Ticks == 450 * Calendar.TicksPerMinute,
+                "Independent first or last departures were changed.");
+            Check(downRows[0].PreferSize == 1 && upRows[0].PreferSize == 2,
+                "Independent direction vehicle preferences were changed.");
+        }
+    }
+
+    private static void CheckSingleTemplateIntoDual()
+    {
+        var week = new ServicePeriod[7][];
+        for (int day = 0; day < week.Length; day++) week[day] = new[] { new ServicePeriod(360,420,13,2,0) };
+        var result = BusTimetableWindow.ResolveDefaultTemplate("模板", delegate(string name) {
+            return new BusTimetableCopySource { Down = week, Up = new ServicePeriod[7][] };
+        }, true);
+        for(int day=0;day<7;day++)
+            Check(Calendar.ValidateOperatingDay(new DaySchedule(Direction.Down,day,result.Down[day]),
+                new DaySchedule(Direction.Up,day,result.Up[day])).IsBalanced,
+                "Single-direction template must fill both directions with the same timetable.");
+    }
+
+    private static void CheckGroupedImbalance()
+    {
+        var down = new ServicePeriod[7][];
+        var up = new ServicePeriod[7][];
+        for (int day = 0; day < 7; day++) { down[day] = new ServicePeriod[0]; up[day] = new ServicePeriod[0]; }
+        down[1] = up[1] = new[] { ServicePeriod.Single(360 * Calendar.TicksPerMinute) };
+        down[2] = new[] { ServicePeriod.Single(360 * Calendar.TicksPerMinute), ServicePeriod.Single(420 * Calendar.TicksPerMinute) };
+        up[2] = new[] { ServicePeriod.Single(360 * Calendar.TicksPerMinute) };
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;
+        var pages = typeof(BusTimetableWindow).GetMethod("CreatePages", flags).Invoke(null,new object[]{down,up});
+        Check((bool)typeof(BusTimetableWindow).GetMethod("GroupHasImbalance",flags).Invoke(null,new object[]{pages,0}),
+            "Monday balance must not hide Tuesday imbalance in the grouped page.");
+        Check((string)typeof(BusTimetableWindow).GetMethod("GroupCountText",flags).Invoke(null,new object[]{pages,Direction.Down,0}) == "0–2 班",
+            "Grouped departure count must disclose differing weekdays.");
+    }
+
+    private static void CheckTemplateStartingPointAndWindowBounds()
+    {
+        const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Static;
+        MethodInfo visible=typeof(BusTimetableWindow).GetMethod("VisibleEditorRows",flags);
+        Check(visible!=null,"Editor needs the user-defined ten-to-fifteen row viewport.");
+        foreach(int count in new[]{0,1,9,10,11,15,16,32})
+            Check((int)visible.Invoke(null,new object[]{count})==Math.Max(10,Math.Min(15,count)),
+                "Editor viewport violates the ten-to-fifteen row requirement.");
+        MethodInfo defaults=typeof(BusTimetableWindow).GetMethod("CreateTemplateDefaults",flags);
+        Check(defaults!=null,"New templates must have a canonical balanced starting point.");
+        foreach(bool dual in new[]{false,true})
+        {
+            var source=(BusTimetableCopySource)defaults.Invoke(null,new object[]{dual});
+            for(int day=0;day<7;day++)
+            {
+                ServicePeriod[] expected=Calendar.CreateOperatingDefaults(day,false);
+                Check(source.Down[day].Length==10,"New template must contain ten balanced periods.");
+                for(int row=0;row<10;row++)
+                    Check(source.Down[day][row].StartTicks==expected[row].StartTicks &&
+                        source.Down[day][row].EndTicks==expected[row].EndTicks &&
+                        source.Down[day][row].IntervalMinutes==expected[row].IntervalMinutes,
+                        "New template must ignore current line draft and custom preset overrides.");
+                Check(!dual ? source.Up==null : Calendar.ValidateOperatingDay(
+                    new DaySchedule(Direction.Down,day,source.Down[day]),
+                    new DaySchedule(Direction.Up,day,source.Up[day])).IsBalanced,
+                    "A new directional template must start with paired services.");
+            }
+        }
+    }
+
+    private static void CheckOvernightApplyMessages()
+    {
+        const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+        const BindingFlags staticFlags = BindingFlags.Static | BindingFlags.NonPublic;
+        Type type = typeof(BusTimetableWindow);
+        object editor = FormatterServices.GetUninitializedObject(type);
+        type.GetField("binding", instance).SetValue(editor, new BusTimetableBinding());
+        MethodInfo createPages = type.GetMethod("CreatePages", staticFlags);
+        MethodInfo makeDraft = type.GetMethod("MakeDraft", instance);
+        var week = new ServicePeriod[Calendar.DaysPerWeek][];
+        for (int day = 0; day < week.Length; day++) week[day] = new ServicePeriod[0];
+        for (int day = 1; day <= 4; day++) week[day] = new[] { new ServicePeriod(360, 420, 10) };
+        week[0] = new[] { new ServicePeriod(1380, 360, 13) };
+        object pages = createPages.Invoke(null, new object[] { week, null });
+        Check(makeDraft.Invoke(editor, new[] { pages, (object)false }) is BusTimetableDraft,
+            "The editor must accept a day change at 06:00 when there is no duplicate departure.");
+
+        string[] errors = { "本线路当日时刻表与前日存在重叠时段，请检查时刻表设置！",
+            "跨日时段的结束时间不得晚于次日 06:00。" };
+        for (int i = 0; i < errors.Length; i++)
+        {
+            week[0] = new[] { new ServicePeriod(1380, 360 + i, 15) };
+            pages = createPages.Invoke(null, new object[] { week, null });
+            string message = null;
+            try { makeDraft.Invoke(editor, new[] { pages, (object)false }); }
+            catch (TargetInvocationException error) { message = error.InnerException.Message; }
+            Check(message == errors[i], "Apply must reject the draft with the requested message: " + message);
+        }
+    }
+
+    private static void CheckConfirmationLayout()
+    {
+        Converter<string, float> measure = delegate(string text) {
+            float width = text.Length;
+            foreach (char letter in text) if (letter == '时') width++;
+            return width;
+        };
+        foreach (bool toNew in new[] { false, true })
+        {
+            string original = BusTimetableConfirmation.Message(toNew);
+            string wide = BusTimetableConfirmation.WrapMessage(original, 100, measure);
+            Check(wide == original, "A wide dialog must retain the original paragraphs.");
+            foreach (int width in new[] { 18, 32 })
+            {
+                string wrapped = BusTimetableConfirmation.WrapMessage(original, width, measure);
+                Check(wrapped.Replace("\n", "") == original.Replace("\n", ""),
+                    "Changing the available width must preserve the approved message.");
+                foreach (string line in wrapped.Split('\n'))
+                    Check(measure(line) <= width && "，。；！？、”".IndexOf(line[0]) < 0,
+                        "The measured line must fit and must not start with stranded punctuation.");
+            }
+            Check(BusTimetableConfirmation.WrapMessage(original, 18, measure).Split('\n').Length
+                > BusTimetableConfirmation.WrapMessage(original, 32, measure).Split('\n').Length,
+                "Changing the native body's available width must reflow the message.");
+        }
+    }
+
+    private static void CheckNativeTemplateRenameContract()
+    {
+        var field=typeof(BusTimetableBinding).GetField("NameDialogPrefab");
+        Check(field!=null && field.FieldType==typeof(InputDialog),
+            "Template rename must reuse the game's native InputDialog.");
+        MethodInfo title=typeof(BusTimetableWindow).GetMethod("EditorTitle",BindingFlags.NonPublic|BindingFlags.Static);
+        Check(title!=null,"Template name belongs in the title, not on the rename button.");
+        var template=new BusTimetableBinding { EditingTemplate=true,LineName="irrelevant" };
+        Check((string)title.Invoke(null,new object[]{template,"界面六字验证"})=="默认时刻表：界面六字验证",
+            "The template title must show the accepted six-character name.");
+        Check((string)title.Invoke(null,new object[]{template,String.Empty})=="默认时刻表：",
+            "An unnamed template must not borrow the line name.");
+        Check((string)title.Invoke(null,new object[]{new BusTimetableBinding { LineName="公交线路 1" },"ignored"})=="时刻表：公交线路 1",
+            "Native template rename must not change line editor titles.");
+    }
+
+    private static void CheckFullDayPreviewCapacity()
+    {
+        const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Static;
+        MethodInfo build=typeof(BusTimetablePreview).GetMethod("BuildPreviewHourRows",flags);
+        Check(build!=null,"Preview must retain the full 00-to-23 hour table.");
+        MethodInfo title=typeof(BusTimetablePreview).GetMethod("BuildTitle",flags);
+        Check(title!=null && (string)title.Invoke(null,new object[]{"公交 线路 5","周一至周四"})==
+            "时刻表预览：公交 线路 5 周一至周四","Preview title must include native line name and day group.");
+        var sparsePeriods=new ServicePeriod[20];
+        for(int i=0;i<sparsePeriods.Length;i++)sparsePeriods[i]=ServicePeriod.Single((360+45*i)*Calendar.TicksPerMinute);
+        Departure[] sparse=Calendar.ExpandDay(new DaySchedule(Direction.Down,1,sparsePeriods));
+        var sparseRows=(string[][])build.Invoke(null,new object[]{sparse,25});
+        Check(sparseRows.Length==24 && sparseRows[0][0]=="00" && sparseRows[23][0]=="23",
+            "Twenty departures still need space for the full operating day.");
+        Departure[] dense=Calendar.ExpandDay(new DaySchedule(Direction.Down,1,new[]{new ServicePeriod(0,1440,3,3,0)}));
+        Check(dense.Length>200,"Dense preview acceptance case is not dense enough.");
+        foreach(int capacity in new[]{10,25})
+        {
+            var rows=(string[][])build.Invoke(null,new object[]{dense,capacity});
+            int trips=0;
+            foreach(string[] row in rows)
+            {
+                int count=row[1].Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries).Length;
+                Check(count<=capacity,"An hourly preview row exceeds its slot capacity.");trips+=count;
+            }
+            Check(trips==dense.Length,"Wrapping lost dense preview departures or fleet suffixes.");
+            if(capacity==10) Check(rows.Length>=48,"Three-minute directional service must wrap each hour.");
+        }
+        MethodInfo visible=typeof(BusTimetablePreview).GetMethod("VisiblePreviewRows",flags);
+        Check(visible!=null && (int)visible.Invoke(null,new object[]{48,2000})==48 &&
+            (int)visible.Invoke(null,new object[]{24,2000})==24 &&
+            (int)visible.Invoke(null,new object[]{48,700})<=25,
+            "Preview height must expand for wraps, retain a full day and stop at screen height.");
+    }
+
+    private static void CheckDynamicPeriods()
+    {
+        const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+        var week = new ServicePeriod[7][];
+        week[1] = new[] { new ServicePeriod(360, 380, 10), new ServicePeriod(390, 410, 10) };
+        week[2] = new[] { new ServicePeriod(362, 382, 10), new ServicePeriod(392, 412, 10),
+            new ServicePeriod(420, 440, 10) };
+        var pages = (Array)typeof(BusTimetableWindow).GetMethod("CreatePages", BindingFlags.NonPublic | BindingFlags.Static)
+            .Invoke(null, new object[] { week, null });
+        object page = pages.GetValue(0, 0);
+        Type type = page.GetType();
+        FieldInfo selected = type.GetField("Selected", Hidden);
+        FieldInfo rows = type.GetField("Rows", Hidden);
+        MethodInfo edit = type.GetMethod("Edit", Hidden);
+        MethodInfo read = type.GetMethod("Read", Hidden);
+        selected.SetValue(page, 0);
+        edit.Invoke(page, new object[] { 0 });
+        var monday = (DaySchedule)read.Invoke(page, new object[] { Direction.Down, 1 });
+        var tuesday = (DaySchedule)read.Invoke(page, new object[] { Direction.Down, 2 });
+        Check(monday.Periods.Length == 3 && monday.Periods[1].IntervalMinutes == 0 &&
+            monday.Periods[2].StartMinute == 390 && tuesday.Periods[3].StartMinute == 420,
+            "Insertion failed to preserve separate weekday rows and place the stopped period after the selection.");
+        edit.Invoke(page, new object[] { 2 });
+        tuesday = (DaySchedule)read.Invoke(page, new object[] { Direction.Down, 2 });
+        Check(tuesday.Periods[0].IntervalMinutes == 0 && tuesday.Periods[1].StartMinute == 362,
+            "Moving a period lost the original operating-day data.");
+        edit.Invoke(page, new object[] { 1 });
+        tuesday = (DaySchedule)read.Invoke(page, new object[] { Direction.Down, 2 });
+        Check(tuesday.Periods.Length == 3 && tuesday.Periods[0].StartMinute == 362,
+            "Deleting the inserted period changed another period.");
+        for (int index = 0; index < 40; index++) edit.Invoke(page, new object[] { 0 });
+        Check(((Array)rows.GetValue(page)).Length == 32, "The editor must stop inserting at 32 periods.");
+        for (int index = 0; index < 32; index++) edit.Invoke(page, new object[] { 1 });
+        Check(((Array)rows.GetValue(page)).Length == 0, "Deleting the final period failed.");
+        edit.Invoke(page, new object[] { 0 });
+        Check(((Array)rows.GetValue(page)).Length == 1, "An empty page could not recover a period.");
+    }
+
+    private static void CheckDefaultTemplateSelection()
+    {
+        MethodInfo resolve = typeof(BusTimetableWindow).GetMethod("ResolveDefaultTemplate",
+            BindingFlags.NonPublic | BindingFlags.Static);
+        Check(resolve != null, "Default template resolver is missing.");
+        var preset = (BusTimetableCopySource)resolve.Invoke(null, new object[] { "大客流", null, false });
+        Check(preset.Down[1][1].IntervalMinutes == 10 && preset.Down[6][1].IntervalMinutes == 20,
+            "Builtin weekday and weekend defaults were confused.");
+        var overrideSource = new BusTimetableCopySource { Down = preset.Down };
+        Type readerType = typeof(BusTimetableBinding).GetField("ReadTemplate").FieldType;
+        Delegate reader = Delegate.CreateDelegate(readerType, typeof(BusTimetableNativeUiHarness).GetMethod(
+            "ReadOverride", BindingFlags.Static | BindingFlags.NonPublic));
+        var overridden = (BusTimetableCopySource)resolve.Invoke(null, new object[] { "均衡", reader, true });
+        Check(overridden.Down[1][0].IntervalMinutes == 7 && Object.ReferenceEquals(overridden.Down, overridden.Up),
+            "A named builtin override or single-to-dual template pairing was lost.");
+        try
+        {
+            resolve.Invoke(null, new object[] { "不存在", null, false });
+            throw new InvalidOperationException("A missing named template was accepted.");
+        }
+        catch (TargetInvocationException error)
+        {
+            Check(error.InnerException is ArgumentException, "Missing templates need an actionable input error.");
+        }
+    }
+
+    private static void CheckSingleTemplateDraftHasNoHiddenUp()
+    {
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        var week = new ServicePeriod[7][];
+        for (int day = 0; day < 7; day++) week[day] = new[] { new ServicePeriod(360, 420, 10) };
+        var editor = FormatterServices.GetUninitializedObject(typeof(BusTimetableWindow));
+        typeof(BusTimetableWindow).GetField("binding", flags).SetValue(editor, new BusTimetableBinding {
+            EditingTemplate = true, Down = week, Up = null, DualDispatch = false
+        });
+        object pages = typeof(BusTimetableWindow).GetMethod("CreatePages", BindingFlags.NonPublic | BindingFlags.Static)
+            .Invoke(null, new object[] { week, null });
+        var draft = (BusTimetableDraft)typeof(BusTimetableWindow).GetMethod("MakeDraft", flags)
+            .Invoke(editor, new object[] { pages, false });
+        for (int day = 0; day < 7; day++)
+            Check(draft.GetDay(Direction.Up, day).Periods.Length == 0,
+                "A single-direction template must not serialize a hidden stopped upper week and fail dual validation.");
+    }
+
+    private static void CheckDefaultMenuIdentity()
+    {
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;
+        MethodInfo selection = typeof(BusTimetableWindow).GetMethod("DefaultSelectionIndex", flags);
+        Check(selection != null, "Default selection must survive sorting by template name.");
+        MethodInfo menu = typeof(BusTimetableWindow).GetMethod("DefaultMenuOptions", flags);
+        Check(menu != null, "The default dropdown must own the creation entry.");
+        string[] options = (string[])menu.Invoke(null, new object[] { new[] { "示例" } });
+        Check(options.Length == 4 && options[0] == "均衡" && options[1] == "大客流" && options[2] == "示例" && options[3] == "创建",
+            "Default options must list plans first and creation last.");
+        Check((int)selection.Invoke(null, new object[] { new[] { "均衡", "大客流", "先添加", "原选择" }, "原选择" }) == 3,
+            "Adding an earlier-sorted template silently selected another template.");
+        MethodInfo paired = typeof(BusTimetableWindow).GetMethod("TemplateHasUp", flags);
+        Check(paired != null, "Template editing must preserve its own directions.");
+        var source = new BusTimetableCopySource { Down = new ServicePeriod[7][], Up = new ServicePeriod[7][] };
+        Check(!(bool)paired.Invoke(null, new object[] { source }), "An empty upper week must not turn a loop template into a dual template.");
+        source.Up[2] = new[] { new ServicePeriod(360, 420, 10) };
+        Check((bool)paired.Invoke(null, new object[] { source }), "A dual template must retain its editable upper direction even from a loop line.");
+    }
+
+    private static BusTimetableCopySource ReadOverride(string name)
+    {
+        Check(name == "均衡", "The template reader received an option index instead of its stable name.");
+        var week = new ServicePeriod[7][];
+        for (int day = 0; day < 7; day++) week[day] = new[] { new ServicePeriod(360, 420, 7) };
+        return new BusTimetableCopySource { Down = week };
+    }
+
+    private static void CheckDraft(BusTimetableBinding input)
+    {
+        const BindingFlags PrivateStatic = BindingFlags.NonPublic | BindingFlags.Static;
+        const BindingFlags PrivateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
+        Type window = typeof(BusTimetableWindow);
+        object editor = FormatterServices.GetUninitializedObject(window);
+        window.GetField("binding", PrivateInstance).SetValue(editor, input);
+        MethodInfo createPages = window.GetMethod("CreatePages", PrivateStatic);
+        MethodInfo makeDraft = window.GetMethod("MakeDraft", PrivateInstance);
+
+        input.DualDispatch = true;
+        input.Down = new ServicePeriod[7][];
+        input.Up = new ServicePeriod[7][];
+        long start = 374 * Calendar.TicksPerMinute;
+        long later = 409 * Calendar.TicksPerMinute;
+        var down = ServicePeriod.Single(start);
+        var up = ServicePeriod.Single(later);
+        input.Down[1] = new[] { down };
+        input.Up[1] = new[] { up };
+        input.Down[5] = new[] { ServicePeriod.Single(start + Calendar.TicksPerMinute) };
+        input.Up[5] = new[] { ServicePeriod.Single(later + Calendar.TicksPerMinute) };
+        object pages = createPages.Invoke(null, new object[] { input.Down, input.Up });
+        var draft = (BusTimetableDraft)makeDraft.Invoke(editor, new[] { pages, (object)false });
+        for (int weekday = 1; weekday <= 4; weekday++)
+        {
+            Check(Calendar.ExpandDay(draft.GetDay(Direction.Down, weekday))[0].Ticks == start,
+                "Monday through Thursday did not use the same downbound draft.");
+            Check(Calendar.ExpandDay(draft.GetDay(Direction.Up, weekday))[0].Ticks == later,
+                "Upbound departure was replaced by the downbound time.");
+        }
+        Check(Calendar.ExpandDay(draft.GetDay(Direction.Down, 5))[0].Ticks == start + Calendar.TicksPerMinute,
+            "Friday was merged into the Monday–Thursday group.");
+
+        input.Up[1] = new ServicePeriod[0];
+        pages = createPages.Invoke(null, new object[] { input.Down, input.Up });
+        try
+        {
+            makeDraft.Invoke(editor, new[] { pages, (object)false });
+            throw new InvalidOperationException("An unbalanced edit became an applicable draft.");
+        }
+        catch (TargetInvocationException error)
+        {
+            Check(error.InnerException is ArgumentException && error.InnerException.Message.Contains("相差 1 班"),
+                "An unbalanced draft did not report the service count difference.");
+        }
+        Check(Object.ReferenceEquals(input.Down[1][0], down), "An invalid draft changed the input timetable.");
+    }
+}

@@ -30,6 +30,6 @@ with tempfile.TemporaryDirectory() as work:
     for source in (runtime_source, service_source):
         subprocess.run([str(csc), '/nologo', '/define:STAGE_TIMING', '/platform:x86', '/optimize+',
                         f'/out:{executable}', str(fixture), str(source),
-                        str(runtime / 'TransitTimingShared.cs'), str(root / 'src/stage_nearby_alight_harness.cs')],
+                        str(runtime / 'TransitTimingShared.cs'), str(runtime / 'BusRoutingBridge.cs'), str(root / 'src/stage_nearby_alight_harness.cs')],
                        check=True)
         subprocess.run([str(executable)], check=True, timeout=60)

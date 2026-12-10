@@ -12,5 +12,5 @@ out=root/'jobs/test_workspace/stage';out.mkdir(parents=True,exist_ok=True)
 exe=out/'stage-tests.exe'
 subprocess.run(['C:/Windows/Microsoft.NET/Framework/v4.0.30319/csc.exe','/nologo',
     '/define:STAGE_TIMING','/platform:x86','/optimize+','/out:'+str(exe),str(root/'src/runtime/StageContracts.cs'),
-    str(runtime),str(root/'src/runtime/TransitTimingShared.cs'),str(root/'src/stage_transit_harness.cs')],check=True)
+    str(runtime),str(root/'src/runtime/TransitTimingShared.cs'),str(root/'src/runtime/BusRoutingBridge.cs'),str(root/'src/stage_transit_harness.cs')],check=True)
 subprocess.run([str(exe)],check=True,timeout=60)

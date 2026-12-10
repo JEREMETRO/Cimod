@@ -1,9 +1,10 @@
 """Exercise the installed CLR search, not a Python model of the algorithm."""
 from pathlib import Path
-import shutil
+import shutil,subprocess
 from cim2_modifier import AssemblyEditor
 ROOT = Path(__file__).resolve().parents[1]
-target = ROOT / 'jobs/test_workspace/corrected-search/Assembly-CSharp.dll'
+revision=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
+target = ROOT / 'jobs/test_workspace/corrected-search' / revision / 'Assembly-CSharp.dll'
 target.parent.mkdir(parents=True, exist_ok=True)
 shutil.copy2(ROOT / 'data/test_Assembly-CSharp.dll', target)
 target.with_suffix('.dll.cim2mod.json').unlink(missing_ok=True)

@@ -68,6 +68,17 @@ application.installEventFilter(wheel_trace)
 session = synthetic_session()
 window.set_session(session)
 window.show()
+window.activate_page('transit')
+transit = window._pages['transit']
+timetable = transit.editors['fixes.bus_timetable']
+routing = transit.editors['fixes.stage_transit']
+service = transit.editors['transit.service_enabled']
+layout = timetable.parentWidget().layout()
+assert timetable.text() == '启用可自定义间隔、支持上下行的时刻表'
+assert timetable.isEnabled() and not timetable.isChecked()
+assert layout.getWidgetPosition(routing)[0] < layout.getWidgetPosition(service)[0]
+assert layout.getWidgetPosition(service)[0] < layout.getWidgetPosition(timetable)[0]
+window.activate_page('preferences')
 
 
 def wheel(widget, dx, dy):

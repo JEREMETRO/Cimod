@@ -6,7 +6,7 @@
 
 Cimod 是 Cities in Motion 2 的游戏修改器，围绕游戏机制、玩法、程序运行和画面显示进行全面优化，让居民出行与城市生活更贴近现实，让游戏运行更流畅。你可以调整不同群体的出行偏好、公交算路和日常活动，也可以按需启用性能优化与游戏修复。
 
-[![版本 0.3.3](https://img.shields.io/badge/版本-0.3.3-blue)](https://github.com/JEREMETRO/Cimod/releases/tag/v0.3.3)
+[![版本 0.3.4](https://img.shields.io/badge/版本-0.3.4-blue)](https://github.com/JEREMETRO/Cimod/releases/tag/v0.3.4)
 [![平台 Windows](https://img.shields.io/badge/平台-Windows-0078D4)](#快速上手)
 [![许可证 GPL-3.0-only](https://img.shields.io/badge/许可证-GPL--3.0--only-green)](LICENSE)
 
@@ -21,6 +21,8 @@ Cimod 是 Cities in Motion 2 的游戏修改器，围绕游戏机制、玩法、
 公交出行页用于调整乘客如何寻找、比较和乘坐公交。算路算法优化改进了直达与换乘方案的搜索，并将首末步行和候车纳入行程估计。当不同线路能够完成相同行程时，共线选乘机制允许乘客搭乘符合条件的其他线路。
 
 你可以启用运营时段判断，让乘客结合首末班和停运间隔考虑线路是否可用，并设置首班等待上限。换乘代价、最多乘坐线路数和搜索强度也可以调整；随机候选范围则决定哪些时间相近的方案能够参与选择，使乘客的选择保留一定差异。
+
+0.3.4 新增可自定义间隔、支持上下行的时刻表。新版支持分钟级班距、分方向排班、默认模板和游戏内班次预览。详见[更新日志](CHANGELOG.md)。
 
 ### 日常活动
 
@@ -40,7 +42,7 @@ Cimod 是 Cities in Motion 2 的游戏修改器，围绕游戏机制、玩法、
 
 适用于 Windows 上的 Cities in Motion 2 v1.6.3。
 
-1. [下载完整便携包](https://github.com/JEREMETRO/Cimod/releases/tag/v0.3.3)，解压并运行 `Cimod.exe`。
+1. [下载完整便携包](https://github.com/JEREMETRO/Cimod/releases/tag/v0.3.4)，解压并运行 `Cimod.exe`。
 2. 退出游戏，选择游戏目录中的 `CIM2_Data/Managed/Assembly-CSharp.dll`。
 3. 调整设置，选择“保存全部更改”，确认文件和备份位置。
 4. 保存成功后启动游戏。保留自动备份及 DLL 旁的 `.cim2mod.json`。

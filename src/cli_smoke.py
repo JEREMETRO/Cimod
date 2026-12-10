@@ -30,6 +30,7 @@ def _unified_smoke_test(source: Path) -> dict:
         'fixes.ui_mesh_capacity': True,
         'fixes.object_display': True,
         'fixes.stage_transit': True,
+        'fixes.bus_timetable': True,
         'fixes.map_recovery': True,
         'fixes.multiplayer_sync': True,
         'hidpi.enabled': True,

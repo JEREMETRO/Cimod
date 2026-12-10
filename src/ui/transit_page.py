@@ -15,6 +15,7 @@ class TransitPage(PageBase):
         self.add_field('transit.max_lines', form, '1条为直达，2条最多换乘一次。')
         self.add_field('fixes.stage_transit', form)
         self.add_field('transit.service_enabled', form, '按预计到站时间检查可用班次。')
+        self.add_field('fixes.bus_timetable', form, copy.BUS_TIMETABLE_FIX['description'])
         self.body_layout.addWidget(common)
         self.advanced = CollapsibleSection(parent=self.body)
         self.advanced.toggle.setObjectName('transitAdvanced')
@@ -54,6 +55,10 @@ class TransitPage(PageBase):
         known = type(value) is bool
         stage = self.editors['fixes.stage_transit']
         stage.setEnabled(known and not self._editing_locked)
+        timetable = self.editors['fixes.bus_timetable']
+        available = snapshot is not None and type(snapshot.values.get('fixes.bus_timetable')) is bool
+        timetable.setEnabled(available and not self._editing_locked)
+        timetable.setToolTip(copy.BUS_TIMETABLE_FIX['description'] if available else copy.UNKNOWN_FIX)
         needs_upgrade = known and snapshot.values.get('fixes.stage_transit_requires_upgrade') is True
         stage.setToolTip(copy.UNKNOWN_FIX if not known else
                          copy.STAGE_FIX['upgrade'] if needs_upgrade and stage.isChecked() else '')

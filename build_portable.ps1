@@ -11,10 +11,10 @@ $env:TMP = $env:TEMP
 New-Item -ItemType Directory -Force -Path $env:TEMP, $env:PYINSTALLER_CONFIG_DIR | Out-Null
 $version = (Get-Content -LiteralPath VERSION -Raw).Trim()
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid application version' }
-if (-not $BuildOnly) {
-    $sourceChanges = git status --porcelain
-    if ($LASTEXITCODE -ne 0 -or $sourceChanges) { throw 'Commit source before building' }
-}
+$sourceChanges = git status --porcelain
+if ($LASTEXITCODE -ne 0 -or $sourceChanges) { throw 'Commit source before building' }
+$sourceCommit = (git rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0) { throw 'Cannot identify build commit' }
 $candidate = Join-Path $PSScriptRoot "build/staging/v$version"
 if ($BuildOnly) { $candidate = Join-Path $PSScriptRoot "build/local/v$version" }
 if (Test-Path -LiteralPath $candidate) { throw 'Candidate exists; preserve it and inspect before rebuilding' }
@@ -39,6 +39,15 @@ if (-not $BuildOnly) {
 & $resolvedPythonExe -m PyInstaller --clean --noconfirm --distpath "$candidate/package" --workpath "build/pyinstaller/v$version" CIM2_Modifier.spec
 if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
 Copy-Item -LiteralPath README.md -Destination "$candidate/package/README.md"
+$buildRecord = [ordered]@{
+    commit = $sourceCommit
+    application_version = $version
+    artifacts = @(
+        [ordered]@{ file = 'Cimod.exe'; sha256 = (Get-FileHash -LiteralPath "$candidate/package/Cimod.exe").Hash.ToLowerInvariant() }
+        [ordered]@{ file = 'README.md'; sha256 = (Get-FileHash -LiteralPath "$candidate/package/README.md").Hash.ToLowerInvariant() }
+    )
+}
+$buildRecord | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$candidate/build.json" -Encoding UTF8
 if ($BuildOnly) {
     Write-Host "Local build: $candidate/package/Cimod.exe (release validation not run)"
     exit 0

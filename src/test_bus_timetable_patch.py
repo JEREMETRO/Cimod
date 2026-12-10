@@ -1,0 +1,73 @@
+"""Verify closed helper contracts and exception-safe original-method inspection."""
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
+import clr
+clr.AddReference(str(ROOT / 'data/Mono.Cecil/lib/net40/Mono.Cecil.dll'))
+from Mono.Cecil import AssemblyDefinition
+from Mono.Cecil.Cil import Instruction, OpCodes
+from bus_timetable_patch import inspect, apply, contracts, _types, native_view, _targets, _method_contract, TARGETS
+from bus_hook_signatures import OWNED, NATIVE
+
+
+def rejected(module):
+    try:
+        inspect(module)
+    except RuntimeError:
+        return
+    raise AssertionError('Changed nested runtime was accepted')
+
+
+def main():
+    assert {('TimetableDialog', 'OnCustomizeOK', 1), ('TimetableDialog', 'OnCustomizeCancel', 0)}.issubset(set(TARGETS)), 'Native train-customization return hooks are missing'
+    assembly = AssemblyDefinition.ReadAssembly(str(ROOT / 'data/test_Assembly-CSharp.dll'))
+    try:
+        module = assembly.MainModule
+        original = {key: _method_contract(m) for key, m in _targets(module).items()}
+        original_access = {str(m.FullName): int(m.Attributes) for t in _types(module).values()
+                           for m in list(t.Fields) + list(t.Methods)}
+        assert not inspect(module)
+        assert apply(module, True)
+        assert not apply(module, True)
+        assert inspect(module)
+        provider = _types(module)['CIM2.Bus.BusGameAdapter']
+        entitlement = next(m for m in provider.Methods if str(m.Name) == 'HasCustomMetro')
+        assert any(str(getattr(i.Operand, 'Name', '')) == 'OwnItem' for i in entitlement.Body.Instructions), 'Native metro entitlement check is not bound'
+        assert any(str(i.Operand) == 'cim2.custom_metro' for i in entitlement.Body.Instructions)
+        before = contracts(module, OWNED)
+        # Nested cursor/UI/save state is executable product code too.
+        nested = next(t for n, t in _types(module).items()
+                      if n.startswith('CIM2.Bus.') and t.IsNested and any(m.HasBody for m in t.Methods))
+        method = next(m for m in nested.Methods if m.HasBody)
+        nop = Instruction.Create(OpCodes.Nop)
+        method.Body.GetILProcessor().InsertBefore(method.Body.Instructions[0], nop)
+        try:
+            rejected(module)
+        finally:
+            method.Body.Instructions.Remove(nop)
+        assert inspect(module)
+        # An exception from another component inspector must not leave bus detached.
+        try:
+            with native_view(module):
+                assert {key: _method_contract(m) for key, m in _targets(module).items()} == NATIVE
+                with native_view(module):
+                    assert not any(n.startswith('CIM2.Bus.') for n in _types(module))
+                raise LookupError('Injected inspector failure')
+        except LookupError:
+            pass
+        assert contracts(module, OWNED) == before
+        assert inspect(module)
+        assert apply(module, False)
+        assert not apply(module, False)
+        assert {key: _method_contract(m) for key, m in _targets(module).items()} == original
+        assert {str(m.FullName): int(m.Attributes) for t in _types(module).values()
+                for m in list(t.Fields) + list(t.Methods)} == original_access
+    finally:
+        assembly.Dispose()
+    print('PASS install/idempotence/remove, nested code rejection and exception-safe native inspection')
+
+
+if __name__ == '__main__':
+    main()

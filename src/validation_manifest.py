@@ -2,6 +2,13 @@
 from collections.abc import Mapping
 
 TESTS = (
+    'test_bus_service_calendar.py',
+    'test_bus_timetable_native_ui.py',
+    'test_bus_timetable_templates.py',
+    'test_bus_timetable_patch.py',
+    'test_bus_timetable_editor.py',
+    'test_bus_component_coexistence.py',
+    'test_bus_routing_integration.py',
     'test_hidpi_affine_watch.py',
     'test_hidpi_camera_registry.py',
     'test_hidpi_node_locale.py',

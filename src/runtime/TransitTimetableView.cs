@@ -26,7 +26,7 @@ public static partial class CIM2ArrivalMargin {
  }
  sealed class TimedLineView {
   public TimedLineBin OwnerBin;public TimedLineView FreeNext;
-  public LineData Line;public LineData.Stop[] Stops;public long[] Offsets;public bool[] Ready;public DeparturePattern Pattern;
+  public bool IndependentDirections;public LineData Line;public LineData.Stop[] Stops;public long[] Offsets;public bool[] Ready;public DeparturePattern Pattern;
   public long[] BoardQueries=new long[16],BoardAnswers=new long[16];public int BoardMask,BoardGap,BoardBuffer;
   public bool BoardClosedValid;public long BoardClosedStart,BoardClosedEnd;
  }
@@ -34,11 +34,13 @@ public static partial class CIM2ArrivalMargin {
   var stops=line==null?null:line.m_stops;if(stops==null)return null;
   var view=memo[line] as TimedLineView;if(view!=null)return view;
   int count=stops.Length;var pool=memo as TimedLineMemo;
-  view=pool==null?new TimedLineView():pool.Rent(count);view.Line=line;view.Stops=stops;view.Pattern=GetPattern(line);
+  view=pool==null?new TimedLineView():pool.Rent(count);view.Line=line;view.Stops=stops;
+  view.IndependentDirections=BusHasRoutingSchedule(line);view.Pattern=view.IndependentDirections?null:GetPattern(line);
   if(pool==null){view.Offsets=new long[count];view.Ready=new bool[count];}
   bool prefix=true,passenger=false;
   for(int i=0;i<count;i++){
    var stop=stops[i];long offset=stop==null?-1:Interlocked.Read(ref stop.m_timeOffset);view.Offsets[i]=offset;
+   if(view.IndependentDirections){view.Ready[i]=stop!=null && offset>=0 && BusContinuationAllowed(line,i,i);continue;}
    if(i==0){view.Ready[0]=stop!=null && offset>=0 && !stop.m_pathDirty;continue;}
    prefix=prefix && stop!=null && offset>=0;
    view.Ready[i]=prefix && (i<=1 || offset>0 || !passenger);
@@ -48,6 +50,7 @@ public static partial class CIM2ArrivalMargin {
   memo[line]=view;return view;
  }
  static long TimedBoard(TimedLineView view,int index,long arrival,int gap,int buffer){
+  long busBoard;if(view!=null && view.IndependentDirections && BusTryNextBoard(view.Line,index,arrival,gap,buffer,out busBoard))return busBoard;
   if(view==null || index<0 || index>=view.Ready.Length || !view.Ready[index] || view.Pattern==null || arrival<0)return -1;
   long offset=view.Offsets[index];var pattern=view.Pattern;
   if(arrival<offset || pattern.Phases.Count==0)return -1;
@@ -82,6 +85,10 @@ public static partial class CIM2ArrivalMargin {
    if(last-arrival>=10*Minute)return RememberTimedBoard(view,memo,relative,offset,boarding);
   }
   return RememberTimedBoard(view,memo,relative,offset,-1);
+ }
+ static bool TimedRideReady(TimedLineView view,int index){
+  return view!=null && index>=0 && index<view.Ready.Length-1 && view.Ready[index] && view.Ready[index+1] &&
+         (!view.IndependentDirections || !view.Stops[index].m_pathDirty);
  }
  static long RememberTimedBoard(TimedLineView view,int memo,long relative,long offset,long answer){view.BoardQueries[memo]=relative;view.BoardAnswers[memo]=answer<0?-1:answer-offset;view.BoardMask|=1<<memo;return answer;}
  static long TimedDepartureAt(long[] phases,int split,long basis,int position){int index=split+position;return basis-7*Day+phases[index%phases.Length]+(index/phases.Length)*(7*Day);}

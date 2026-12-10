@@ -130,7 +130,8 @@ def confirm_save(parent, snapshot, changes, scope: SaveScope, backup_root: Path)
                    SaveScope.MULTIPLAYER_FIX: 'multiplayer_sync'}
     title = (copy.SAVE_ALL if scope == SaveScope.ALL_CHANGES else FIELDS['simulation.enabled'].label
              if scope == SaveScope.SIMULATION_FIX else copy.STAGE_FIX['confirm']
-             if scope == SaveScope.STAGE_FIX else copy.FIXES[repair_keys[scope]]['confirm'])
+             if scope == SaveScope.STAGE_FIX else copy.BUS_TIMETABLE_FIX['confirm']
+             if scope == SaveScope.BUS_TIMETABLE_FIX else copy.FIXES[repair_keys[scope]]['confirm'])
     targets = [str(snapshot.identity.path)]
     if changes.dirty_keys & {'simulation.enabled', 'simulation.x64_enabled'}:
         desired = bool(changes.values.get('simulation.enabled') and changes.values.get('simulation.x64_enabled'))

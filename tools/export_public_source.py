@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ROOT_FILES = frozenset({
     '.cim2-modifier-workspace', '.gitattributes', '.gitignore', 'AGENTS.md',
     'CIM2_Modifier.py', 'CIM2_Modifier.spec', 'CHANGELOG.md', 'CONTRIBUTING.md',
-    'LICENSE', 'SECURITY.md', 'RELEASE_NOTES.md',
+    'LICENSE', 'SECURITY.md',
     '.github/ISSUE_TEMPLATE/bug_report.md', '.github/pull_request_template.md',
     'NOTICE', 'README.md', 'THIRD_PARTY_NOTICES.md', 'VERSION',
     'build_portable.ps1', 'Cimod.py', 'publish_release.ps1',
@@ -16,13 +16,13 @@ ROOT_FILES = frozenset({
 })
 PUBLIC_DOCS = frozenset({
     'docs/README.md', 'docs/DEVELOPMENT.md', 'docs/RELEASING.md',
-    'docs/usage.md', 'docs/troubleshooting.md',
     'docs/architecture.md', 'docs/map-recovery-ui.md',
     'docs/multiplayer-sync-repair.md', 'docs/simulation-optimization.md',
-    'docs/releases/0.3.3-acceptance.md',
+    'docs/releases/0.3.3-acceptance.md', 'docs/releases/0.3.4-acceptance.md',
 })
 PUBLIC_TOOLS = frozenset({
-    'build_arrival_runtime.py', 'build_autosave_runtime.py', 'build_autosave_signatures.py',
+    'build_arrival_runtime.py', 'build_bus_runtime.py', 'build_bus_signatures.py',
+    'build_bus_icon.py', 'build_provenance.py', 'build_autosave_runtime.py', 'build_autosave_signatures.py',
     'build_hidpi_runtime.py', 'build_hidpi_signatures.py', 'build_managed_scan.py',
     'build_map_recovery.py', 'build_multiplayer_runtime.py', 'build_object_display.py',
     'build_runtime64_payload.py', 'build_simulation_optimization.py',
@@ -43,7 +43,7 @@ SOURCE_ASSETS = frozenset({
     'src/native/steam64/contract.json', 'src/native/steam64/sdk-manifest.json',
     'src/native/steam64/tests/payload-probe-expected.json',
     'src/runtime/fonts/IBMPlexSans-OFL.txt',
-    'src/runtime/fonts/IBMPlexSans-Regular.ttf',
+    'src/runtime/fonts/IBMPlexSans-Regular.ttf', 'src/runtime/assets/period-add.svg',
 })
 BRAND_FILES = frozenset({
     'modifier.ico', 'modifier-symbol.svg', 'modifier-symbol-16.svg',
@@ -56,8 +56,6 @@ BRAND_FILES = frozenset({
 def is_public(name):
     path = PurePosixPath(name)
     parts = path.parts
-    if name.startswith('docs/assets/') and path.suffix.lower() in {'.png', '.svg', '.jpg'}:
-        return True
     if name in ROOT_FILES or name in PUBLIC_DOCS or name in SOURCE_ASSETS:
         return True
     if parts[:-1] == ('.github', 'workflows'):
