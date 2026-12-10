@@ -1,0 +1,186 @@
+{
+  "source_commit": "1f1efada398f2d756e3801b53dfbd4c75b67de78",
+  "source_repository": "https://github.com/rlabrecque/SteamworksSDK",
+  "files": [
+    {
+      "path": "public/steam/isteamapps.h",
+      "git_blob_sha1": "cea14d3db0855a1f18291b0e1cdfe15c344cb23f",
+      "sha256": "35529c50e528ca69f1b237ce2160a36b778d600563628a1c9438231700c87f08",
+      "bytes": 5226
+    },
+    {
+      "path": "public/steam/isteamappticket.h",
+      "git_blob_sha1": "21fb9e135754314d7ca973914c110cc24844a206",
+      "sha256": "01ae66f9508ed26d8dd0aefd21202f454835576e5d7386c11bcd84d11316e035",
+      "bytes": 1233
+    },
+    {
+      "path": "public/steam/isteamclient.h",
+      "git_blob_sha1": "53b2fbc78b4c94f09c1e08a1f0d8b863a3a2dfc9",
+      "sha256": "c7e1234eaf9f739503a86b8e3a10d43f48d3f4f32933eddb6f82d4f60c5518a6",
+      "bytes": 14297
+    },
+    {
+      "path": "public/steam/isteamcontroller.h",
+      "git_blob_sha1": "e7ef50d9058b95f01f1cd6fd4efdeff30dd10e74",
+      "sha256": "0648a4c05fed8afc78175147a907550b50cf7713f59caed62e2d5f7c88b4f582",
+      "bytes": 1430
+    },
+    {
+      "path": "public/steam/isteamfriends.h",
+      "git_blob_sha1": "6bdbfde88f739d267d18806d19009113c6c8ba55",
+      "sha256": "dd70a50b39236b7baf26047b4afb1efef965cb19a5afce69c5e2f35322194f78",
+      "bytes": 27484
+    },
+    {
+      "path": "public/steam/isteamgamecoordinator.h",
+      "git_blob_sha1": "fa9a064b8f5e202a116b2d191951363d381c64f6",
+      "sha256": "2e4d33d866707fbb23ee7c4d63b502756613d97155eb21694cf189c111a76be2",
+      "bytes": 2386
+    },
+    {
+      "path": "public/steam/isteamgameserver.h",
+      "git_blob_sha1": "d9d4d35420390f2a4a1fdef888f8a257b5e11c2c",
+      "sha256": "24870da7bf23c573a90657a60be847e318727b0584520a1d189e735a9e08ea5a",
+      "bytes": 16175
+    },
+    {
+      "path": "public/steam/isteamgameserverstats.h",
+      "git_blob_sha1": "0facf433332743b8ad9e846d7d7a0b029a93c492",
+      "sha256": "03b62a8758e2ef28e2d303446c0ecd0d81ca868d6dfd891e91ce1a40d046db12",
+      "bytes": 4322
+    },
+    {
+      "path": "public/steam/isteamhttp.h",
+      "git_blob_sha1": "9ac550aacff0cf39335819e567593d9f6c380f39",
+      "sha256": "2dba80af0a2d6716f6883c849734b0b73e4a2b8fc87402299856b032bf88aa57",
+      "bytes": 9116
+    },
+    {
+      "path": "public/steam/isteammasterserverupdater.h",
+      "git_blob_sha1": "4be0ca5c33ea63039e29c4dfda72f6f88a6c750a",
+      "sha256": "77a5bca08a7d6a51610f1f8a825b0d8368c62cf03caee176c64ab012cf64ae05",
+      "bytes": 39
+    },
+    {
+      "path": "public/steam/isteammatchmaking.h",
+      "git_blob_sha1": "b6f349ab27e7aeb394b6b67e83a1347d4b10ee8a",
+      "sha256": "e5bc49daddd777124ac27bfa093370416fc189a4343893d44923da1ccdbf3797",
+      "bytes": 38521
+    },
+    {
+      "path": "public/steam/isteamnetworking.h",
+      "git_blob_sha1": "8f70819db0c92a4260401a15bba21dcf1d7ebb2f",
+      "sha256": "584a5181ddbedc31a468f4937fd12785484424620b24e8ed8e779957fa33d942",
+      "bytes": 16215
+    },
+    {
+      "path": "public/steam/isteamps3overlayrenderer.h",
+      "git_blob_sha1": "4e07d4a194960a91eba1dd340dfcc01312e55ba7",
+      "sha256": "d909bb84499c8cf5a1d4272cf9a781692aea3dd936ee6c6b6aa344983baef719",
+      "bytes": 3714
+    },
+    {
+      "path": "public/steam/isteamremotestorage.h",
+      "git_blob_sha1": "0c078db28ccda196b15858c7483af5969547f27d",
+      "sha256": "48d4730fe3bfd23489fb17917ecec377da546730412045e77e87aa1e754a445e",
+      "bytes": 29168
+    },
+    {
+      "path": "public/steam/isteamscreenshots.h",
+      "git_blob_sha1": "cfa7211436d421b8a9579b4b53a0f88fc768f6e2",
+      "sha256": "36de2ad2f200685815fea762c44b5cae2a15ce0321288e94afa0f48b1b014a8e",
+      "bytes": 4270
+    },
+    {
+      "path": "public/steam/isteamunifiedmessages.h",
+      "git_blob_sha1": "684f4e876c3abf878436295ca83edb51d3eeae34",
+      "sha256": "1cccfd93f4518aef60cb1192ad1c817afbd23bfb3931ab305e38343c0de03dbd",
+      "bytes": 2613
+    },
+    {
+      "path": "public/steam/isteamuser.h",
+      "git_blob_sha1": "9bf486e4b1f873a82deaeb5530425a20ace47114",
+      "sha256": "c745fda5c445a8bb6fc2cede7272a483a6c03b4288bffdf523bd694ba24beb86",
+      "bytes": 17712
+    },
+    {
+      "path": "public/steam/isteamuserstats.h",
+      "git_blob_sha1": "1fae9bc3b1b5d67bcf99fcdc4146dbdfc062d235",
+      "sha256": "8ffc4b58892e6ebbbf2796eec73a6803c5c2bc098cc0e78accce1034ba6b518d",
+      "bytes": 23437
+    },
+    {
+      "path": "public/steam/isteamutils.h",
+      "git_blob_sha1": "e3f462d2515bfdcd1afdb019b13fa76712d12c2b",
+      "sha256": "dbf3142e2490c87e7a8e138a7fe027262aaf8c12ba19f47d7ad9e6e9ffc4a933",
+      "bytes": 12912
+    },
+    {
+      "path": "public/steam/matchmakingtypes.h",
+      "git_blob_sha1": "c5d81d8c8647d4ffdf897eda8d2a76c3a5977037",
+      "sha256": "459a6e09008d38ed3334d5eee6ec0a9cb84d348d28846e8c2beef4ddae9a972f",
+      "bytes": 7561
+    },
+    {
+      "path": "public/steam/steam_api.h",
+      "git_blob_sha1": "b6cf5969c35fe0f04979b7526acb98ab0483b85f",
+      "sha256": "176e6dde1294eda33ed3c70e4b039a3de799749453e82ee2eb7ade2a892151c9",
+      "bytes": 18543
+    },
+    {
+      "path": "public/steam/steam_gameserver.h",
+      "git_blob_sha1": "3a10626353541e903cc8fe2bce1c4ed48de282d8",
+      "sha256": "188a856415a7e701f349c4762943b21f1fcaf4336ba0e99ea1915aaffa3ec6cc",
+      "bytes": 6854
+    },
+    {
+      "path": "public/steam/steamclientpublic.h",
+      "git_blob_sha1": "38908766f6a0f73b935114c0e98f3ac1788dbd41",
+      "sha256": "830c338a8c4f90814d88b7a5c2b4fbfeab2ea4177323aa1a83898515c847e3d1",
+      "bytes": 45144
+    },
+    {
+      "path": "public/steam/steamencryptedappticket.h",
+      "git_blob_sha1": "48c63b47acb7671af0b31d53cdc3a558be0176df",
+      "sha256": "82a1cf4747100ea373823c74560ea92ab6f5e1b37e063c8580d54fa885f12159",
+      "bytes": 1669
+    },
+    {
+      "path": "public/steam/steamhttpenums.h",
+      "git_blob_sha1": "ddd3a3cde3abbf25abf1e1309cf980866e6fa85d",
+      "sha256": "3bab70c9ec5e5f5d63dfb1d61fa08a5e958191ac3c88d353d6dd9659646f6f0f",
+      "bytes": 3235
+    },
+    {
+      "path": "public/steam/steamps3params.h",
+      "git_blob_sha1": "c0741b4bb0da678e0cf9e4719b54ee3ab3860b34",
+      "sha256": "dfbf93552751460b265ceb31497a48c7354ed3197e3478bbf99bae3e3d8d7102",
+      "bytes": 3615
+    },
+    {
+      "path": "public/steam/steamtypes.h",
+      "git_blob_sha1": "440aa89d7848160c7e53090746501ce0d9fe8b55",
+      "sha256": "b9eb1c87ae933e61683368dfd56f72e70f95de430e22911b158d78c8d9c6f7ce",
+      "bytes": 4248
+    },
+    {
+      "path": "public/steam/steamuniverse.h",
+      "git_blob_sha1": "dd384dcc4c28af17a979006b8b6f9e69b5353efd",
+      "sha256": "2b9c0834ae5a71eac07e6d415ded853c0d0ce3bd91f3e6991597973ed3dee394",
+      "bytes": 572
+    },
+    {
+      "path": "redistributable_bin/win64/steam_api64.dll",
+      "git_blob_sha1": "50572f3cd7d681c5a2086287373f8d66e56cab17",
+      "sha256": "1890beb1f46ba0b234b3fdc71f014bc53119d0c543943ae997abd7a3027a0a9a",
+      "bytes": 120744
+    },
+    {
+      "path": "redistributable_bin/win64/steam_api64.lib",
+      "git_blob_sha1": "9d4592c6fe7647178e0680d5c4d8848ed1d77580",
+      "sha256": "0256551ff8e41a52cf09d0a705b029715c838a993784e17e2ac0ad1c8800c40f",
+      "bytes": 14974
+    }
+  ]
+}

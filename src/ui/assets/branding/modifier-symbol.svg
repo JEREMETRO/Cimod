@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 48 48" role="img" aria-labelledby="title desc">
+  <title id="title">CIM2 Modifier</title>
+  <desc id="desc">CIM2 Modifier purple C outer ring with two adjustment sliders. Transparent background.</desc>
+  <defs>
+    <linearGradient id="c-ramp" gradientUnits="userSpaceOnUse" x1="10" y1="42" x2="34" y2="4"><stop stop-color="#5B21B6"/><stop offset=".55" stop-color="#7C3AED"/><stop offset="1" stop-color="#A78BFA"/></linearGradient>
+    <linearGradient id="sliders-ramp" gradientUnits="userSpaceOnUse" x1="23" y1="34" x2="42" y2="17"><stop stop-color="#6D28D9"/><stop offset="1" stop-color="#A78BFA"/></linearGradient>
+  </defs>
+  <path fill="url(#c-ramp)" d="M39.8 9.3C35.8 5.2 30.8 3 24.4 3C12.6 3 3 12.4 3 24C3 35.6 12.6 45 24.4 45C29.4 45 33.9 43.4 37.4 40.7L26.6 35.9C25.8 36 25 36 24.4 36C17.6 36 12 30.6 12 24C12 17.4 17.6 12 24.4 12C28 12 31.1 13.4 33.4 15.7Q34.1 16.4 34.8 15.6L39.8 10.7Q40.5 10 39.8 9.3Z"/>
+  <g fill="url(#sliders-ramp)">
+    <rect x="23" y="20" width="21" height="3" rx="1.5"/>
+    <rect x="23" y="29" width="21" height="3" rx="1.5"/>
+    <rect x="27" y="17" width="5" height="9" rx="2.5"/>
+    <rect x="36" y="26" width="5" height="9" rx="2.5"/>
+  </g>
+</svg>

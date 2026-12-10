@@ -1,0 +1,137 @@
+"""Packaged smoke protocol independent of GUI initialization."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+from model_settings import *
+from assembly_editor import AssemblyEditor
+from file_storage import sha256
+
+def _unified_smoke_test(source: Path) -> dict:
+    """Exercise the actual bundled Qt file service with all repair components."""
+    from application.editor_service import EditorService
+    from application.editor_session import EditorSession
+    from application.settings_schema import SaveScope, ValidatedChanges
+    target = source.with_name('AllFeatures.dll')
+    shutil.copy2(source, target)
+    sidecar = source.with_suffix(source.suffix + '.cim2mod.json')
+    target_sidecar = target.with_suffix(target.suffix + '.cim2mod.json')
+    if sidecar.exists():
+        shutil.copy2(sidecar, target_sidecar)
+    else:
+        target_sidecar.unlink(missing_ok=True)
+    service = EditorService(BACKUP_ROOT)
+    session = EditorSession(service.inspect(target))
+    selections = {
+        'simulation.enabled': True,
+        'fixes.ui_mesh_capacity': True,
+        'fixes.object_display': True,
+        'fixes.stage_transit': True,
+        'fixes.map_recovery': True,
+        'fixes.multiplayer_sync': True,
+        'hidpi.enabled': True,
+        'autosave.quicksave_enabled': True,
+        'autosave.interval_minutes': '1',
+        'autosave.daily_enabled': True,
+        'autosave.auto_city': False,
+        'autosave.city_name': '联合验证市',
+        'autosave.daily_directory': '',
+    }
+    for key, value in selections.items():
+        session.set_value(key, value)
+    changes = session.validate(SaveScope.ALL_CHANGES)
+    if not isinstance(changes, ValidatedChanges):
+        raise RuntimeError('Unified packaged smoke input rejected: ' + repr(changes))
+    saved = service.save(session.snapshot, changes, SaveScope.ALL_CHANGES)
+    snapshot = saved.snapshot  # save() already verifies and re-reads the committed pair.
+    expected = dict(selections, **{'autosave.interval_minutes': 1})
+    for key, value in expected.items():
+        if snapshot.values.get(key) != value:
+            raise RuntimeError('Unified packaged smoke readback differs: ' + key)
+    if snapshot.identity.dll_sha256 != sha256(target):
+        raise RuntimeError('Unified packaged smoke identity differs')
+    return {'path': str(target), 'sha256': sha256(target),
+            'verified_settings': expected, 'file_service': True}
+
+
+def packaged_runtime_test(path: Path) -> dict:
+    """Switch only an explicitly copied test game's real native components."""
+    from application.editor_service import EditorService
+    from application.editor_session import EditorSession
+    from application.settings_schema import SaveScope
+    target = path.resolve()
+    if target.name.casefold() != 'assembly-csharp.dll' or 'test_workspace' not in {p.casefold() for p in target.parts}:
+        raise ValueError('运行组件自检只允许使用 test_workspace 中的游戏副本。')
+    service = EditorService(target.parents[2].parent / 'runtime-test-backups')
+    snapshot = service.inspect(target)
+    if snapshot.values['simulation.x64_enabled']:
+        raise ValueError('运行组件自检必须从32位副本开始。')
+    sequence = []
+    for native64 in (False, True, False):
+        session = EditorSession(snapshot)
+        session.set_value('simulation.enabled', True)
+        session.set_value('simulation.x64_enabled', native64)
+        result = service.save(snapshot, session.validate(SaveScope.SIMULATION_FIX), SaveScope.SIMULATION_FIX)
+        snapshot = result.snapshot
+        if snapshot.values['simulation.enabled'] is not True or snapshot.values['simulation.x64_enabled'] is not native64:
+            raise RuntimeError('运行组件自检复读失败。')
+        sequence.append({'native64': native64, 'dll_sha256': snapshot.identity.dll_sha256,
+                         'native_sha256': snapshot.identity.runtime_sha256})
+    return {'ok': True, 'path': str(target), 'sequence': sequence, 'native_game_started': False}
+
+
+def packaged_smoke_test(path: Path) -> dict:
+    """Exercise bundled dnfile/pythonnet/Mono.Cecil against a disposable copy."""
+    target = path.resolve()
+    if target.name.lower() != "assembly-csharp.dll" or "test_workspace" not in {
+            part.lower() for part in target.parts}:
+        raise ValueError("打包自检只允许使用 test_workspace 中的 Assembly-CSharp.dll")
+    if sha256(target) != EXPECTED_ASSEMBLY_SHA256:
+        raise ValueError("打包自检必须从原始测试 DLL 开始")
+    target.with_suffix(target.suffix + ".cim2mod.json").unlink(missing_ok=True)
+    independent = target.with_name('TransitOnly.dll')
+    shutil.copy2(target, independent)
+    independent.with_suffix('.dll.cim2mod.json').unlink(missing_ok=True)
+    AssemblyEditor(independent).patch_transit_options(max_lines=2)
+    independent_settings = AssemblyEditor(independent).schedule_settings()
+    if independent_settings['enabled'] or independent_settings['max_lines'] != 2:
+        raise RuntimeError('独立公交补丁未正确写入')
+    editor = AssemblyEditor(target)
+    editor.patch_daily_plan_schedule(
+        chain_mode="template",
+        chain_probabilities=CHAIN_RECOMMENDED_BP,
+        transit_service_enabled=True, max_lines=2,
+    )
+    check = AssemblyEditor(target)
+    settings = check.schedule_settings()
+    if settings.get("chain_mode") != "template":
+        raise RuntimeError("打包自检未能重新读取模板模式")
+    meta = json.loads(target.with_suffix(target.suffix + ".cim2mod.json").read_text(
+        encoding="utf-8"))
+    if meta.get("plan_schedule", {}).get("patch_version") != PLAN_PATCH_VERSION:
+        raise RuntimeError("打包自检 sidecar 版本不符")
+    game_target = target.with_name('GameRuntime.dll')
+    game_source = target.with_name('GameRuntimeSource.dll')
+    for suffix in ('', '.cim2mod.json'):
+        shutil.copy2(str(game_source) + suffix, str(game_target) + suffix)
+    game_editor = AssemblyEditor(game_target)
+    game_settings = game_editor.schedule_settings()
+    game_editor.patch_transit_options(
+        game_settings['transit_time_multiplier'], game_settings['max_lines'], True,
+        game_settings['transit_service_gap_minutes'], game_settings['transit_first_departure_buffer_minutes'],
+        transit_search_strength=256)
+    unified = _unified_smoke_test(game_target)
+    return {
+        "ok": True,
+        "patch_version": PLAN_PATCH_VERSION,
+        "chain_mode": settings["chain_mode"],
+        "modified_sha256": sha256(target),
+        "game_runtime_sha256": sha256(game_target),
+        "independent_transit_sha256": sha256(independent),
+        "resource_root": str(RESOURCE_ROOT),
+        "backup_root": str(BACKUP_ROOT),
+        "unified": unified,
+    }

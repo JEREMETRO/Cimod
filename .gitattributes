@@ -1,0 +1,5 @@
+# Runtime-template byte hashes participate in compatibility validation.
+# Preserve their existing bytes, including line endings, on checkout.
+* -text
+# Accept CRLF as a line ending while still checking actual trailing spaces.
+* whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
