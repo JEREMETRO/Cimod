@@ -84,6 +84,12 @@ public static class OfflineRestoreHarness
     }
     public static void Main()
     {
+        var validate = typeof(Calendar).GetMethod("ValidateServiceDayChange",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        Check(validate != null, "missing injected overnight validator");
+        validate.Invoke(null, new object[] {
+            new DaySchedule(Direction.Down, 1, new[] { new ServicePeriod(1380, 1440, 15) }),
+            new DaySchedule(Direction.Down, 2, new[] { new ServicePeriod(0, 60, 15) }) });
         uint[] ids;
         var city=City();var single=Line(city,1,false);var dual=Line(city,2,true);var legacy=Line(city,3,false);
         var originals=single.m_timeTables;var legacyTables=legacy.m_timeTables;

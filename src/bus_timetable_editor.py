@@ -49,18 +49,20 @@ def read_bus_timetable(editor):
 
 def prepare_inspection(editor):
     """Return real switch state and expose the validated pre-bus image to readers."""
+    editor._bus_timetable_requires_upgrade = False
     if not _has_markers(editor):
         return False
-    from bus_timetable_patch import inspect, native_view
+    from bus_timetable_patch import inspect_version, _native_view_unchecked
     with _read_assembly(editor) as assembly:
         module = assembly.MainModule
-        if module.GetType('CIM2.Bus.Calendar') is None:
-            return inspect(module)
+        version = inspect_version(module)
+        if version is None:
+            return False
+        editor._bus_timetable_requires_upgrade = version != 'current'
         from System.IO import MemoryStream
         output = MemoryStream()
         try:
-            # native_view verifies the actual installed contract before unwrapping.
-            with native_view(module):
+            with _native_view_unchecked(module):
                 assembly.Write(output)
             data = bytearray(output.ToArray())
         finally:
@@ -74,7 +76,8 @@ def patch_bus_timetable(editor, enabled, expected_hash, file_hash, commit_pair):
     """Atomically persist a verified switch and return its previous DLL state."""
     if type(enabled) is not bool:
         raise ValueError('线路双向调度开关必须为布尔值。')
-    if not enabled and not _has_markers(editor):
+    previously_enabled = _has_markers(editor)
+    if not enabled and not previously_enabled:
         return False
     from bus_timetable_patch import apply, inspect
     with tempfile.TemporaryDirectory(prefix='.cim2mod.bus.', dir=editor.path.parent) as directory:
@@ -112,4 +115,4 @@ def patch_bus_timetable(editor, enabled, expected_hash, file_hash, commit_pair):
         _reparse(editor, editor.path.read_bytes())
         editor.sidecar_meta = meta
         editor.original_sha256 = meta['modified_sha256']
-        return not enabled
+        return previously_enabled

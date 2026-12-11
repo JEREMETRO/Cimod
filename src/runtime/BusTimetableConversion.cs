@@ -307,18 +307,19 @@ namespace CIM2.Bus
             if (down == null)
                 throw new ArgumentNullException("down");
             Departure[][] days = new Departure[Calendar.DaysPerWeek][];
+            var schedules = new DaySchedule[Calendar.DaysPerWeek];
             foreach (DaySchedule day in down)
             {
                 if (day == null || day.Direction != Direction.Down)
                     throw new ArgumentException("Legacy projection accepts only downward schedules.", "down");
-                if (days[day.OperatingDay] != null)
+                if (schedules[day.OperatingDay] != null)
                     throw new ArgumentException("An operating day occurs more than once.", "down");
-                days[day.OperatingDay] = Calendar.ExpandDay(day);
+                schedules[day.OperatingDay] = day;
             }
 
             for (int day = 0; day < days.Length; ++day)
-                if (days[day] == null)
-                    days[day] = new Departure[0];
+                days[day] = schedules[day] == null ? new Departure[0] :
+                    Calendar.ExpandDay(schedules[day], schedules[Calendar.NextDay(day)]);
 
             List<LegacyTimetable> tables = new List<LegacyTimetable>();
             ServicePeriod[] defaults = Calendar.CreateDefaultPeriods();

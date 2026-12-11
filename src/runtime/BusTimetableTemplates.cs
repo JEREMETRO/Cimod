@@ -106,7 +106,9 @@ namespace CIM2.Bus
             {
                 var down = new DaySchedule(Direction.Down, day, template.Down[day]);
                 var up = new DaySchedule(Direction.Up, day, template.Up[day]);
-                BalanceResult balance = Calendar.ValidateOperatingDay(down, up);
+                int next = Calendar.NextDay(day);
+                BalanceResult balance = Calendar.ValidateOperatingDay(down, up,
+                    new DaySchedule(Direction.Down, next, template.Down[next]), new DaySchedule(Direction.Up, next, template.Up[next]));
                 if (!balance.IsBalanced)
                     throw new ArgumentException(String.Format(CultureInfo.InvariantCulture,
                         "{0}转换为固定间隔后双向班次未配平，下行 {1} 班，上行 {2} 班。",
@@ -328,7 +330,7 @@ namespace CIM2.Bus
                     long lastTick = rows[last].Ticks;
                     bool exclusiveEnd = lastTick == Calendar.TicksPerDay;
                     foreach (ServicePeriod other in source)
-                        if (other != period && other.IntervalMinutes == 0 && other.StartTicks == lastTick)
+                        if (other != period && other.IntervalMinutes != 0 && other.StartTicks == lastTick)
                             exclusiveEnd = true;
                     AppendInheritedRun(periods, period, rows[first].Ticks, lastTick, exclusiveEnd);
                     first = last + 1;

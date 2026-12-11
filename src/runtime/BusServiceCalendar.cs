@@ -37,6 +37,8 @@ namespace CIM2.Bus
 
     public sealed class ServicePeriod
     {
+        internal const int FirstOnly = Int32.MaxValue;
+        internal const int FirstAndLast = Int32.MaxValue - 1;
         private const long ServiceGap = 3 * TimeSpan.TicksPerHour;
         public readonly int StartMinute;
         public readonly int EndMinute;
@@ -118,7 +120,7 @@ namespace CIM2.Bus
             {
                 if (ImportedRows != null)
                     return ImportedRows.Length == 1;
-                return StartTicks == EndTicks && IntervalMinutes > 0;
+                return IntervalMinutes == FirstOnly || StartTicks == EndTicks && IntervalMinutes > 0;
             }
         }
 
@@ -189,7 +191,7 @@ namespace CIM2.Bus
             if (hasImportedDepartures && !changeStart && !changeEnd)
                 return WithImportedHeadway(original, intervalMinutes);
 
-            long start = changeStart ? ValidateStartMinute(startMinute)
+            long start = changeStart ? ValidateEditableStart(startMinute)
                 : hasImportedDepartures ? original[0].Ticks : StartTicks;
             long end = changeEnd ? NormalizeEndMinute(startMinute, endMinute)
                 : hasImportedDepartures ? original[original.Length - 1].Ticks : EndTicks;
@@ -339,6 +341,13 @@ namespace CIM2.Bus
             return minute * Calendar.TicksPerMinute;
         }
 
+        private static long ValidateEditableStart(int minute)
+        {
+            if (minute < 0 || minute > Calendar.MinutesPerDay + 360)
+                throw new ArgumentOutOfRangeException("startMinute");
+            return minute * Calendar.TicksPerMinute;
+        }
+
         private static long NormalizeEndMinute(int start, int end)
         {
             if (end < 0 || end >= 2 * Calendar.MinutesPerDay)
@@ -436,6 +445,7 @@ namespace CIM2.Bus
         public const int MaxPeriods = 32;
         public const long TicksPerMinute = TimeSpan.TicksPerMinute;
         public const long TicksPerDay = TimeSpan.TicksPerDay;
+        internal static int NextDay(int day) { return (day + 1) % DaysPerWeek; }
 
         private static readonly int[] DefaultBoundaries = { 0, 360, 450, 510, 600, 720, 840, 990, 1110, 1260, 1440 };
 
@@ -474,6 +484,11 @@ namespace CIM2.Bus
 
         public static Departure[] ExpandDay(DaySchedule day)
         {
+            return ExpandDay(day, null);
+        }
+
+        internal static Departure[] ExpandDay(DaySchedule day, DaySchedule next)
+        {
             if (day == null)
                 throw new ArgumentNullException("day");
             List<Departure> departures = new List<Departure>();
@@ -490,7 +505,14 @@ namespace CIM2.Bus
                     continue;
                 }
 
-                long last = ValidateAndGetLastTick(day, index);
+                long last = ValidateAndGetLastTick(day, next, index);
+                if (period.IntervalMinutes == ServicePeriod.FirstOnly || period.IntervalMinutes == ServicePeriod.FirstAndLast)
+                {
+                    departures.Add(new Departure(day, period.StartTicks, index, period.PreferSize, period.TrainConfiguration, -1));
+                    if (period.IntervalMinutes == ServicePeriod.FirstAndLast && last == period.EndTicks && last > period.StartTicks)
+                        departures.Add(new Departure(day, last, index, period.PreferSize, period.TrainConfiguration, -1));
+                    continue;
+                }
                 long interval = period.IntervalMinutes * TicksPerMinute;
                 int departureIndex = 0;
                 for (long ticks = period.StartTicks; ticks <= last; ticks += interval)
@@ -505,9 +527,9 @@ namespace CIM2.Bus
             for (int index = 1; index < departures.Count; ++index)
             {
                 Departure previous = departures[index - 1];
-                Departure next = departures[index];
-                if (previous.Ticks == next.Ticks && (previous.LegacyTableIndex < 0
-                    || previous.LegacyTableIndex == next.LegacyTableIndex))
+                Departure following = departures[index];
+                if (previous.Ticks == following.Ticks && (previous.LegacyTableIndex < 0
+                    || previous.LegacyTableIndex == following.LegacyTableIndex))
                     throw new ArgumentException("Service periods schedule the same departure more than once.", "day");
             }
             return departures.ToArray();
@@ -531,7 +553,7 @@ namespace CIM2.Bus
             List<ServiceWindow> morning = null;
             foreach (ServiceWindow earlier in ServiceWindows(previous, true))
             {
-                if (morning == null) morning = new List<ServiceWindow>(ServiceWindows(current, false));
+                if (morning == null) morning = ServiceWindows(current, false);
                 foreach (ServiceWindow later in morning)
                 {
                     long first = Math.Max(earlier.Start, later.Start);
@@ -539,16 +561,19 @@ namespace CIM2.Bus
                     if (first > last) continue;
                     if (first < last || (first > earlier.Start && first < earlier.End)
                         || (first > later.Start && first < later.End)
-                        || (DepartsAt(previous, earlier.Period, first + TicksPerDay)
-                            && DepartsAt(current, later.Period, first)))
+                        || (DepartsAt(previous, current, earlier.Period, first + TicksPerDay)
+                            && DepartsAt(current, null, later.Period, first)))
                         throw new ArgumentException("本线路当日时刻表与前日存在重叠时段，请检查时刻表设置！");
                 }
             }
         }
 
-        private static IEnumerable<ServiceWindow> ServiceWindows(DaySchedule day, bool carry)
+        private static List<ServiceWindow> ServiceWindows(DaySchedule day, bool carry)
         {
             const long LatestEnd = TicksPerDay + 6 * TimeSpan.TicksPerHour;
+            // Use concrete windows in the injected CLR2 assembly. An iterator
+            // generates explicit generic interfaces the Unity Mono loader rejects.
+            var windows = new List<ServiceWindow>();
             for (int i = 0; i < day.PeriodCount; i++)
             {
                 ServicePeriod period = day.PeriodAt(i);
@@ -564,24 +589,25 @@ namespace CIM2.Bus
                             throw new ArgumentException("跨日时段的结束时间不得晚于次日 06:00。");
                         if ((row.Ticks >= TicksPerDay) != carry) continue;
                         long tick = row.Ticks % TicksPerDay;
-                        yield return new ServiceWindow(tick, tick, period);
+                        windows.Add(new ServiceWindow(tick, tick, period));
                     }
                 }
                 else if (carry)
                 {
                     if (period.EndTicks > TicksPerDay || (period.IsSingle && period.EndTicks == TicksPerDay))
-                        yield return new ServiceWindow(Math.Max(0, period.StartTicks - TicksPerDay),
-                            period.EndTicks - TicksPerDay, period);
+                        windows.Add(new ServiceWindow(Math.Max(0, period.StartTicks - TicksPerDay),
+                            period.EndTicks - TicksPerDay, period));
                 }
                 else if (period.StartTicks < TicksPerDay)
-                    yield return new ServiceWindow(period.StartTicks, Math.Min(period.EndTicks, TicksPerDay), period);
+                    windows.Add(new ServiceWindow(period.StartTicks, Math.Min(period.EndTicks, TicksPerDay), period));
             }
+            return windows;
         }
 
-        private static bool DepartsAt(DaySchedule day, ServicePeriod period, long ticks)
+        private static bool DepartsAt(DaySchedule day, DaySchedule next, ServicePeriod period, long ticks)
         {
             // Expansion applies the established shared-end and exact imported-row rules.
-            foreach (Departure departure in ExpandDay(day))
+            foreach (Departure departure in ExpandDay(day, next))
                 if (departure.Ticks == ticks && day.PeriodAt(departure.PeriodIndex) == period) return true;
             return false;
         }
@@ -594,13 +620,18 @@ namespace CIM2.Bus
 
         public static BalanceResult ValidateOperatingDay(DaySchedule down, DaySchedule up)
         {
+            return ValidateOperatingDay(down, up, null, null);
+        }
+
+        internal static BalanceResult ValidateOperatingDay(DaySchedule down, DaySchedule up, DaySchedule nextDown, DaySchedule nextUp)
+        {
             if (down == null)
                 throw new ArgumentNullException("down");
             if (up == null)
                 throw new ArgumentNullException("up");
             if (down.Direction != Direction.Down || up.Direction != Direction.Up || down.OperatingDay != up.OperatingDay)
                 throw new ArgumentException("Balance requires one schedule per direction of the same operating day.");
-            return new BalanceResult(down.OperatingDay, ExpandDay(down).Length, ExpandDay(up).Length);
+            return new BalanceResult(down.OperatingDay, ExpandDay(down, nextDown).Length, ExpandDay(up, nextUp).Length);
         }
 
         internal static void CheckOperatingDay(int day)
@@ -609,26 +640,33 @@ namespace CIM2.Bus
                 throw new ArgumentOutOfRangeException("operatingDay");
         }
 
-        private static long ValidateAndGetLastTick(DaySchedule day, int index)
+        private static long ValidateAndGetLastTick(DaySchedule day, DaySchedule next, int index)
         {
             ServicePeriod period = day.PeriodAt(index);
-            // A midnight window ends before the next day starts. An explicit single
-            // departure at midnight can still belong to the earlier operating day.
-            bool sharedEnd = period.EndTicks == TicksPerDay && period.StartTicks != period.EndTicks;
+            bool sharedEnd = false;
             for (int otherIndex = 0; otherIndex < day.PeriodCount; ++otherIndex)
             {
                 if (index == otherIndex)
                     continue;
                 ServicePeriod other = day.PeriodAt(otherIndex);
-                if (other.StartTicks == period.EndTicks && other.StartTicks != period.StartTicks)
-                    sharedEnd = true;
-                if (other.IntervalMinutes == 0 || other.ImportedRows != null)
-                    continue;
+                if (other.IntervalMinutes == 0) continue;
+                if (period.StartTicks != period.EndTicks && StartsAt(other, period.EndTicks)) sharedEnd = true;
+                if (other.ImportedRows != null) continue;
                 if (period.StartTicks == other.StartTicks
                     || (period.StartTicks < other.EndTicks && other.StartTicks < period.EndTicks))
                     throw new ArgumentException("Active service periods overlap within the operating day.", "day");
             }
+            if (!sharedEnd && next != null && period.EndTicks >= TicksPerDay && period.StartTicks != period.EndTicks)
+                for (int i = 0; i < next.PeriodCount; i++)
+                    if (StartsAt(next.PeriodAt(i), period.EndTicks - TicksPerDay)) { sharedEnd = true; break; }
             return sharedEnd ? period.EndTicks - 1 : period.EndTicks;
+        }
+
+        private static bool StartsAt(ServicePeriod period, long time)
+        {
+            if (period.IntervalMinutes == 0) return false;
+            if (period.ImportedRows != null) return period.ImportedRows.Length != 0 && period.ImportedRows[0].Ticks == time;
+            return period.StartTicks == time;
         }
 
         internal static int CompareDepartures(Departure first, Departure second)

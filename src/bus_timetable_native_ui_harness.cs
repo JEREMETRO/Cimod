@@ -94,6 +94,7 @@ internal static class BusTimetableNativeUiHarness
         CheckDraft(input);
         CheckIndependentPeriods();
         CheckDynamicPeriods();
+        CheckBoundaryEditingAndIntervalModes();
         CheckGroupedImbalance();
         CheckSingleTemplateIntoDual();
         CheckDefaultTemplateSelection();
@@ -380,11 +381,16 @@ internal static class BusTimetableNativeUiHarness
         object pages = createPages.Invoke(null, new object[] { week, null });
         Check(makeDraft.Invoke(editor, new[] { pages, (object)false }) is BusTimetableDraft,
             "The editor must accept a day change at 06:00 when there is no duplicate departure.");
+        week[0] = new[] { new ServicePeriod(1380, 360, 15) };
+        pages = createPages.Invoke(null, new object[] { week, null });
+        Check(makeDraft.Invoke(editor, new[] { pages, (object)false }) is BusTimetableDraft,
+            "The prior 06:00 departure must yield the shared boundary to Monday service.");
 
         string[] errors = { "本线路当日时刻表与前日存在重叠时段，请检查时刻表设置！",
             "跨日时段的结束时间不得晚于次日 06:00。" };
         for (int i = 0; i < errors.Length; i++)
         {
+            for (int day = 1; day <= 4; day++) week[day] = new[] { new ServicePeriod(i == 0 ? 359 : 360, 420, 10) };
             week[0] = new[] { new ServicePeriod(1380, 360 + i, 15) };
             pages = createPages.Invoke(null, new object[] { week, null });
             string message = null;
@@ -492,11 +498,14 @@ internal static class BusTimetableNativeUiHarness
         var monday = (DaySchedule)read.Invoke(page, new object[] { Direction.Down, 1 });
         var tuesday = (DaySchedule)read.Invoke(page, new object[] { Direction.Down, 2 });
         Check(monday.Periods.Length == 3 && monday.Periods[1].IntervalMinutes == 0 &&
+            monday.Periods[1].StartMinute == 380 && monday.Periods[1].EndMinute == 380 &&
+            tuesday.Periods[1].StartMinute == 382 && tuesday.Periods[1].EndMinute == 382 &&
             monday.Periods[2].StartMinute == 390 && tuesday.Periods[3].StartMinute == 420,
             "Insertion failed to preserve separate weekday rows and place the stopped period after the selection.");
         edit.Invoke(page, new object[] { 2 });
         tuesday = (DaySchedule)read.Invoke(page, new object[] { Direction.Down, 2 });
-        Check(tuesday.Periods[0].IntervalMinutes == 0 && tuesday.Periods[1].StartMinute == 362,
+        Check(tuesday.Periods[0].IntervalMinutes == 0 && tuesday.Periods[0].StartMinute == 362 &&
+            tuesday.Periods[0].EndMinute == 362 && tuesday.Periods[1].StartMinute == 362,
             "Moving a period lost the original operating-day data.");
         edit.Invoke(page, new object[] { 1 });
         tuesday = (DaySchedule)read.Invoke(page, new object[] { Direction.Down, 2 });
@@ -508,6 +517,63 @@ internal static class BusTimetableNativeUiHarness
         Check(((Array)rows.GetValue(page)).Length == 0, "Deleting the final period failed.");
         edit.Invoke(page, new object[] { 0 });
         Check(((Array)rows.GetValue(page)).Length == 1, "An empty page could not recover a period.");
+    }
+
+    private static void CheckBoundaryEditingAndIntervalModes()
+    {
+        const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+        var week = new ServicePeriod[7][];
+        week[1] = new[] { new ServicePeriod(360, 380, 10), new ServicePeriod(390, 410, 10), new ServicePeriod(420, 440, 10) };
+        var pages = (Array)typeof(BusTimetableWindow).GetMethod("CreatePages", BindingFlags.NonPublic | BindingFlags.Static)
+            .Invoke(null, new object[] { week, null });
+        object page = pages.GetValue(0, 0);
+        Type type = page.GetType();
+        FieldInfo selected = type.GetField("Selected", Hidden);
+        MethodInfo read = type.GetMethod("Read", Hidden);
+        selected.SetValue(page, 0);
+        type.GetMethod("Edit", Hidden).Invoke(page, new object[] { 3 });
+        var day = (DaySchedule)read.Invoke(page, new object[] { Direction.Down, 1 });
+        Check(day.Periods[1].StartMinute == 410 && day.Periods[1].EndMinute == 420, "Moved row did not fill the destination gap.");
+        type.GetMethod("Remove", Hidden).Invoke(page, new object[] { 1 });
+        day = (DaySchedule)read.Invoke(page, new object[] { Direction.Down, 1 });
+        Check(day.Periods[0].EndMinute == 420 && day.Periods[1].StartMinute == 420, "The previous row did not absorb the removed interval.");
+        var rows = (Array)type.GetField("Rows", Hidden).GetValue(page);
+        object first = rows.GetValue(0);
+        first.GetType().GetField("End", Hidden).SetValue(first, "07:10");
+        type.GetMethod("ConnectBoundary", Hidden).Invoke(page, new object[] { 0, TimetableValue.End });
+        day = (DaySchedule)read.Invoke(page, new object[] { Direction.Down, 1 });
+        Check(day.Periods[1].StartMinute == 430 && day.Periods[1].EndMinute == 440, "Changing an end time did not move the next start.");
+        MethodInfo fill = type.GetMethod("CanFill", Hidden);
+        Check(!(bool)fill.Invoke(page, new object[] { 0, -1 }) && !(bool)fill.Invoke(page, new object[] { 1, 1 }),
+            "A missing neighbour must be disabled on the first and last row.");
+        week[1] = new[] { new ServicePeriod(360, 380, 10), new ServicePeriod(380, 390, 0), new ServicePeriod(390, 410, 5) };
+        pages = (Array)typeof(BusTimetableWindow).GetMethod("CreatePages", BindingFlags.NonPublic | BindingFlags.Static)
+            .Invoke(null, new object[] { week, null });
+        page = pages.GetValue(0, 0);
+        selected.SetValue(page, 2);
+        type.GetMethod("Remove", Hidden).Invoke(page, new object[] { 1 });
+        day = (DaySchedule)read.Invoke(page, new object[] { Direction.Down, 1 });
+        Check(day.Periods[1].IntervalMinutes == 0 && day.Periods[2].IntervalMinutes == 10 && day.Periods[2].StartMinute == 390,
+            "Filling from the previous operating row must preserve a closure in between.");
+
+        Check(TimetableValue.StepInterval(1, -1, 60) == ServicePeriod.FirstOnly &&
+              TimetableValue.StepInterval(59, 1, 60) == ServicePeriod.FirstAndLast &&
+              TimetableValue.StepInterval(ServicePeriod.FirstAndLast, 1, 60) == ServicePeriod.FirstOnly &&
+              TimetableValue.StepInterval(ServicePeriod.FirstOnly, 1, 60) == 1,
+              "The interval arrows did not wrap through first-and-last and single departure.");
+        var edge = new ServicePeriod(360, 420, ServicePeriod.FirstAndLast);
+        var stop = new ServicePeriod(420, 450, 0);
+        var next = new ServicePeriod(420, 450, 20);
+        var single = new ServicePeriod(360, 420, ServicePeriod.FirstOnly);
+        Check(Calendar.ExpandDay(new DaySchedule(Direction.Down, 1, new[] { edge, stop })).Length == 2 &&
+              Calendar.ExpandDay(new DaySchedule(Direction.Down, 1, new[] { edge, next })).Length == 3 &&
+              Calendar.ExpandDay(new DaySchedule(Direction.Down, 1, new[] { single })).Length == 1,
+              "A stopped period lost the edge departure, or an operating period duplicated it.");
+        var midnight = new DaySchedule(Direction.Down, 1, new[] { new ServicePeriod(1380, 1440, ServicePeriod.FirstAndLast) });
+        var morning = new DaySchedule(Direction.Down, 2, new[] { new ServicePeriod(0, 60, 20) });
+        Calendar.ValidateServiceDayChange(midnight, morning);
+        Check(Calendar.ExpandDay(midnight).Length == 2 && Calendar.ExpandDay(midnight, morning).Length == 1,
+            "A shared midnight edge was dispatched twice or an isolated midnight edge was lost.");
     }
 
     private static void CheckDefaultTemplateSelection()
@@ -562,7 +628,7 @@ internal static class BusTimetableNativeUiHarness
         MethodInfo menu = typeof(BusTimetableWindow).GetMethod("DefaultMenuOptions", flags);
         Check(menu != null, "The default dropdown must own the creation entry.");
         string[] options = (string[])menu.Invoke(null, new object[] { new[] { "示例" } });
-        Check(options.Length == 4 && options[0] == "均衡" && options[1] == "大客流" && options[2] == "示例" && options[3] == "创建",
+        Check(options.Length == 4 && options[0] == "均衡" && options[1] == "大客流" && options[2] == "示例" && options[3] == "+ 创建时刻表",
             "Default options must list plans first and creation last.");
         Check((int)selection.Invoke(null, new object[] { new[] { "均衡", "大客流", "先添加", "原选择" }, "原选择" }) == 3,
             "Adding an earlier-sorted template silently selected another template.");

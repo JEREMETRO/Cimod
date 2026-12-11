@@ -341,6 +341,10 @@ def validate_draft(snapshot: EditorSnapshot, raw: dict[str, str | bool],
             and snapshot.values.get('fixes.stage_transit_requires_upgrade') is True
             and type(values.get('fixes.stage_transit')) is bool):
         dirty.add('fixes.stage_transit')
+    if (scope in (SaveScope.ALL_CHANGES, SaveScope.BUS_TIMETABLE_FIX)
+            and snapshot.values.get('fixes.bus_timetable_requires_upgrade') is True
+            and type(values.get('fixes.bus_timetable')) is bool):
+        dirty.add('fixes.bus_timetable')
     if (scope in (SaveScope.ALL_CHANGES, SaveScope.SIMULATION_FIX)
             and snapshot.values.get('simulation.requires_upgrade') is True
             and type(values.get('simulation.enabled')) is bool):

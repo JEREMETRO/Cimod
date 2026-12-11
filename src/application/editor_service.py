@@ -176,6 +176,7 @@ class EditorService:
                                    'fixes.stage_transit': fixes['stage_transit'],
                                    'fixes.multiplayer_sync': fixes['multiplayer_sync'],
                                    'fixes.bus_timetable': bus_timetable_enabled,
+                                   'fixes.bus_timetable_requires_upgrade': editor._bus_timetable_requires_upgrade,
                                    'fixes.object_display': editor.object_display_settings(),
                                    'fixes.map_recovery': editor.map_recovery_settings()})
                     values.update({f'daily.{key}': schedule[key] for key in PLAN_DEFAULTS})

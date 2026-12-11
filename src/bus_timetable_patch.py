@@ -3,6 +3,9 @@ from pathlib import Path
 import base64, hashlib, json
 PREFIX='CIM2.Bus.'
 BACKUP='CIM2_BusOriginal_'
+# CLR compiler-generated array holder in the original 0.3.4 timetable DLL.
+RELEASED_ARRAYS = '<PrivateImplementationDetails>{5D556F69-DC85-4B81-9AF5-A51EA1373622}'
+RELEASED_CONTRACT = 'd31bf82f15f3836786effc6a8b731e694a914aaa361559d943ea41d7082fabd0'
 TARGETS=(('TimetableDialog','CreateInstance',2),('TimetableDialog','OnOK',0),('TimetableDialog','OnCopyTimetable',0),
          ('TimetableDialog','OnCustomizeOK',1),('TimetableDialog','OnCustomizeCancel',0),
          ('LineData','TickVehicleSpawning',0),('LineData','TickRunningVehicles',0),('LineData','StopsUpdated',0),
@@ -460,16 +463,26 @@ def _canonical(value):
 
 
 def inspect(module):
+    return inspect_version(module) is not None
+
+
+def inspect_version(module):
     from bus_hook_signatures import INSTALLED,OWNED,PATH_BACKUP,PATH_INSTALLED
     types=_types(module)
     present=any(name in types for name in OWNED)
     if not present:
         if any(str(m.Name).startswith('CIM2_Bus') for t in types.values() for m in t.Methods):
             raise RuntimeError('Incomplete bus timetable component')
-        return False
-    if not all(name in types for name in OWNED):raise RuntimeError('Incomplete bus timetable runtime')
-    if _canonical(contracts(module,OWNED))!=_canonical(INSTALLED):
-        raise RuntimeError('Bus timetable native/runtime contract changed')
+        return None
+    if PREFIX+'Calendar' not in types:raise RuntimeError('Incomplete bus timetable runtime')
+    actual = _canonical(contracts(module,OWNED))
+    if actual == _canonical(INSTALLED):
+        version = 'current'
+    else:
+        released = _canonical(contracts(module, (*OWNED, RELEASED_ARRAYS))) if RELEASED_ARRAYS in types else ''
+        if hashlib.sha256(released.encode('ascii')).hexdigest() != RELEASED_CONTRACT:
+            raise RuntimeError('Bus timetable native/runtime contract changed')
+        version = '0.3.4'
     backup=_path_backup(module)
     if module.GetType('CIM2ArrivalMargin') is None:
         if backup is None or _canonical(_method_contract(backup))!=_canonical(PATH_BACKUP):
@@ -481,7 +494,7 @@ def inspect(module):
         # Fixed bus bodies and all restoration metadata were verified above.
         # Only now unwrap them for the independently strict Arrival verifier.
     with _native_view_unchecked(module):_verify_peers(module)
-    return True
+    return version
 
 
 def _restore_access(module):
@@ -517,14 +530,16 @@ def _remove(module):
     if path_backup is not None:_clone_body(path_backup,_path_method(module))
     _restore_access(module)
     for t in list(_types(module).values()):
-        if str(t.FullName) in OWNED:module.Types.Remove(t);continue
+        if str(t.FullName) in (*OWNED, RELEASED_ARRAYS):module.Types.Remove(t);continue
         for m in list(t.Methods):
             if str(m.Name).startswith('CIM2_Bus'):t.Methods.Remove(m)
 
 
 def apply(module,enabled):
     if type(enabled) is not bool:raise ValueError('Bus timetable enabled must be boolean')
-    if inspect(module)==enabled:return False
+    version = inspect_version(module)
+    if version == 'current' and enabled or version is None and not enabled:return False
+    if version is not None:_remove(module)
     if enabled:
         from bus_hook_signatures import NATIVE,PATH_NATIVE
         _verify_peers(module)
@@ -534,8 +549,7 @@ def apply(module,enabled):
             if _canonical(_method_contract(_path_method(module)))!=_canonical(PATH_NATIVE):
                 raise RuntimeError('Unknown native bus passenger search')
         _install(module)
-    else:_remove(module)
-    if inspect(module)!=enabled:raise RuntimeError('Bus timetable installation readback mismatch')
+    if inspect_version(module)!=('current' if enabled else None):raise RuntimeError('Bus timetable installation readback mismatch')
     return True
 
 
@@ -576,7 +590,7 @@ def _native_view_unchecked(module):
             for member in list(t.Fields)+list(t.Methods):attributes.append((member,member.Attributes))
         _restore_access(module)
         for t in list(_types(module).values()):
-            if str(t.FullName) in OWNED:
+            if str(t.FullName) in (*OWNED, RELEASED_ARRAYS):
                 removed_types.append((module.Types.IndexOf(t),t));module.Types.Remove(t)
                 continue
             for method in list(t.Methods):

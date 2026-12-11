@@ -233,9 +233,11 @@ class ModifierWindow(QMainWindow):
                                            'fixes.map_recovery_requires_upgrade',
                                            'fixes.object_display_requires_upgrade',
                                            'fixes.stage_transit_requires_upgrade',
+                                           'fixes.bus_timetable_requires_upgrade',
                                            'fixes.multiplayer_sync_requires_upgrade')))
         self.save_button.setEnabled(writable and not self._busy and save_available)
-        bus_dirty = valid and 'fixes.bus_timetable' in self.session.active_dirty_keys
+        bus_dirty = valid and ('fixes.bus_timetable' in self.session.active_dirty_keys or
+                               self.session.snapshot.values.get('fixes.bus_timetable_requires_upgrade') is True)
         self.save_options.setVisible(bus_dirty)
         self.save_options.setEnabled(writable and not self._busy and bus_dirty)
         self.restore_button.setEnabled(writable and not self._busy and self._backup is not None)

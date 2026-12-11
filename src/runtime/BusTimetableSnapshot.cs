@@ -123,15 +123,16 @@ namespace CIM2.Bus
             m_up = ReadWeek(up, Direction.Up, secondaryDepotId == 0);
             for (int day = 0; day < Calendar.DaysPerWeek; ++day)
             {
+                int nextDay = Calendar.NextDay(day);
                 if (secondaryDepotId != 0)
                 {
-                    if (!Calendar.ValidateOperatingDay(m_down[day], m_up[day]).IsBalanced)
+                    if (!Calendar.ValidateOperatingDay(m_down[day], m_up[day], m_down[nextDay], m_up[nextDay]).IsBalanced)
                         throw new ArgumentException("The directions of a dual-depot operating day must have equal counts.");
                     continue;
                 }
-                Calendar.ExpandDay(m_down[day]);
+                Calendar.ExpandDay(m_down[day], m_down[nextDay]);
                 if (m_up.Length != 0)
-                    Calendar.ExpandDay(m_up[day]);
+                    Calendar.ExpandDay(m_up[day], m_up[nextDay]);
             }
         }
 

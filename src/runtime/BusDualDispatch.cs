@@ -111,7 +111,7 @@ namespace CIM2.Bus
             {
                 if (days[day] == null || days[day].Direction != direction || days[day].OperatingDay != day)
                     throw new ArgumentException("The timetable has a wrong direction or operating day.");
-                foreach (Departure row in Calendar.ExpandDay(days[day]))
+                foreach (Departure row in Calendar.ExpandDay(days[day], days[Calendar.NextDay(day)]))
                 {
                     Phase e = new Phase();
                     // DateTime.Ticks epoch is Monday; DayOfWeek.Sunday == 0.
@@ -159,7 +159,8 @@ namespace CIM2.Bus
                     next.Tables[1] = Compile(up,Direction.Up);
                     for (int d=0; d<7; d++)
                     {
-                        BalanceResult b = Calendar.ValidateOperatingDay(down[d],up[d]);
+                        int nextDay = Calendar.NextDay(d);
+                        BalanceResult b = Calendar.ValidateOperatingDay(down[d],up[d],down[nextDay],up[nextDay]);
                         if (!b.IsBalanced) throw new ArgumentException("Operating day "+d+": down "+b.DownCount+", up "+b.UpCount+".");
                     }
                 }
@@ -215,7 +216,7 @@ namespace CIM2.Bus
             for (int day=0;day<7;day++)
             {
                 List<NativeGroup> groups=new List<NativeGroup>();
-                foreach (Departure departure in Calendar.ExpandDay(days[day]))
+                foreach (Departure departure in Calendar.ExpandDay(days[day], days[Calendar.NextDay(day)]))
                 {
                     NativeGroup group=null;
                     foreach (NativeGroup candidate in groups)
@@ -292,7 +293,8 @@ namespace CIM2.Bus
                     {
                         plan.Tables[1]=Compile(schedule.Up,Direction.Up);
                         for(int day=0;day<Calendar.DaysPerWeek;day++)
-                            if(!Calendar.ValidateOperatingDay(schedule.Down[day],schedule.Up[day]).IsBalanced)
+                            if(!Calendar.ValidateOperatingDay(schedule.Down[day],schedule.Up[day],
+                                schedule.Down[Calendar.NextDay(day)],schedule.Up[Calendar.NextDay(day)]).IsBalanced)
                                 throw new ArgumentException("Unbalanced directional schedule on line "+line.m_objectID);
                     }
                     plan.NativeOnly=schedule.NativeOnly;

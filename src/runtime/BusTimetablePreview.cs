@@ -80,6 +80,7 @@ namespace CIM2.Bus
                 BuildColumn(prefab, window, upRows, up.Length, center, width, capacity, "上行　总班次");
             }
             NativeTimetableControls.Push(prefab, transform, windowWidth / 2 - 80, -windowHeight / 2 + 23, 130, "关闭", gameObject, "OnBusPreviewClose", null);
+            NativeTimetableControls.PrioritizeDialogHits(window.transform);
             RefreshRows();
         }
 
@@ -239,8 +240,8 @@ namespace CIM2.Bus
         {
             if (closing) return;
             closing = true;
-            RestoreEditor();
             gameObject.SetActive(false);
+            RestoreEditor();
             Object.Destroy(gameObject);
         }
 
@@ -270,7 +271,6 @@ namespace CIM2.Bus
         private const string AddIconPng = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAAaklEQVR42mNgGNJAtUfjPzqm2MC9/yv/59+zAGMQX1hB+/+ogcRHADYDiY4omGZsGGYgOoYZiNXVIAlcGgePgdgwNgPQMc6IAkkgY2wGoquBYaJjHpuBFKVDqhtIdHgNiIHYIopiAwccAAB7lj07aO6RkgAAAABJRU5ErkJggg==";
         private static UIAtlas addIconAtlas;
         private static readonly Color InactiveText = new Color(0.7f, 0.75f, 0.82f, 0.55f);
-        private static readonly Color ActiveButton = new Color(0.71f, 0.88f, 1f, 1f);
 
         internal static GameObject Clone(Transform source, Transform parent, float x, float y)
         {
@@ -300,6 +300,8 @@ namespace CIM2.Bus
                 Move(close, width / 2f - 15, height / 2f - 12);
             }
             SetText(window.m_titleLabel, title);
+            window.m_titleLabel.lineWidth = width - 44;
+            window.m_titleLabel.multiLine = false;
             Bind((Button)close.GetComponent(typeof(Button)), window.gameObject, closeMessage, null);
             window.BringToFront(false);
         }
@@ -310,6 +312,37 @@ namespace CIM2.Bus
             ResizeCollider((BoxCollider)window.collider, width, height);
             Move(window.m_titleLabel.transform, -width / 2f + 10, height / 2f - 12);
             Move(window.transform.Find("Close Button"), width / 2f - 15, height / 2f - 12);
+        }
+
+        internal static void ResizeDialog(FloatingWindow window, UILabel title, int width, int height)
+        {
+            Resize(window.m_background.transform, width, height);
+            ResizeCollider((BoxCollider)window.collider, width, height);
+            Move(title.transform, title.transform.localPosition.x, height / 2f - 16);
+            Transform close = window.transform.Find("Close Button");
+            if (close != null) Move(close, width / 2f - 13, height / 2f - 15);
+        }
+
+        internal static Vector2 LogicalViewport(Transform transform)
+        {
+            for (Transform parent = transform; parent != null; parent = parent.parent)
+            {
+                var root = (UIRoot)parent.GetComponent(typeof(UIRoot));
+                if (root == null) continue;
+                int height = root.automatic ? Screen.height : root.manualHeight;
+                return new Vector2(height * Screen.width / (float)Math.Max(1, Screen.height), height);
+            }
+            return new Vector2(Screen.width, Screen.height);
+        }
+
+        internal static Vector2 FooterInsets(ConfirmDialog dialog)
+        {
+            Transform ok = dialog.transform.Find("OK Button");
+            Transform cancel = dialog.transform.Find("Cancel Button");
+            Vector3 frame = dialog.m_background.transform.localScale;
+            float edge = frame.x / 2f - cancel.localPosition.x - ((BoxCollider)cancel.collider).size.x / 2f;
+            float bottom = frame.y / 2f + ok.localPosition.y - ((BoxCollider)ok.collider).size.y / 2f;
+            return new Vector2(Mathf.Max(0, edge), Mathf.Max(0, bottom));
         }
 
         internal static void Place(Button button, float x, float y, int width)
@@ -360,6 +393,7 @@ namespace CIM2.Bus
             UILabel caption = (UILabel)clone.GetComponentInChildren(typeof(UILabel));
             SetText(caption, text);
             caption.lineWidth = (int)width - 4;
+            caption.multiLine = false;
             Resize(button.spriteObject.transform, width, 24);
             ResizeCollider((BoxCollider)button.collider, width, 24);
             Bind(button, receiver, message, parameter);
@@ -482,7 +516,7 @@ namespace CIM2.Bus
         {
             button.Enabled = enabled;
             button.collider.enabled = enabled;
-            button.spriteObject.color = selected ? ActiveButton : enabled ? Color.white : InactiveText;
+            button.spriteObject.color = enabled || selected ? Color.white : InactiveText;
             // Optional controls can already be hidden while their state refreshes.
             // Unity's default child lookup excludes inactive labels.
             foreach (UILabel label in button.GetComponentsInChildren(typeof(UILabel), true))
@@ -490,6 +524,22 @@ namespace CIM2.Bus
             foreach(UISprite icon in button.GetComponentsInChildren(typeof(UISprite),true))
                 if(icon.gameObject.name=="Bus Period Icon")
                     icon.color=enabled || selected ? Color.white : InactiveText;
+        }
+
+        internal static void SetDayTab(Button button, Checkbox nativeTab, bool enabled, bool selected)
+        {
+            UISprite sprite = button.spriteObject;
+            sprite.atlas = nativeTab.spriteObject.atlas;
+            button.pressedSprite = nativeTab.checkedSprite;
+            button.regularSprite = selected ? nativeTab.checkedSprite : nativeTab.uncheckedSprite;
+            button.hoverSprite = selected ? nativeTab.checkedSprite : nativeTab.hoverSprite;
+            Enable(button, enabled, selected);
+            sprite.spriteName = button.regularSprite;
+            if (!enabled) return;
+            Color nativeTint = selected ? nativeTab.checkedColor : nativeTab.uncheckedColor;
+            sprite.color = nativeTab.colorObject == nativeTab.spriteObject ? nativeTint : nativeTab.spriteObject.color;
+            if (nativeTab.colorObject is UILabel)
+                ((UILabel)button.GetComponentInChildren(typeof(UILabel))).color = nativeTint;
         }
 
         private static TimetableDay DayPrefab(TimetableDialog prefab)
@@ -531,6 +581,8 @@ namespace CIM2.Bus
             Resize(root.Find("Background"), width, 24);
             ResizeCollider((BoxCollider)edit.collider, width, 24);
             edit.m_label.lineWidth = width - 20;
+            edit.m_label.multiLine = false;
+            Move(edit.m_label.transform, -8, edit.m_label.transform.localPosition.y);
             foreach (string name in new[] { "Up Button", "Down Button" })
             {
                 Transform arrow = root.Find(name);
@@ -546,6 +598,11 @@ namespace CIM2.Bus
             Transform arrow = root.Find("Down Button");
             Move(arrow, width / 2f - 10, arrow.localPosition.y);
             dropdown.m_label.lineWidth = width - 24;
+            dropdown.m_label.multiLine = false;
+            var trigger = (BusTimetableDropdownPress)root.GetComponent(typeof(BusTimetableDropdownPress));
+            if (trigger == null) trigger = (BusTimetableDropdownPress)root.gameObject.AddComponent(typeof(BusTimetableDropdownPress));
+            trigger.Arrow = (Button)arrow.GetComponent(typeof(Button));
+            trigger.Dropdown = dropdown;
         }
 
         internal static void HighlightPreference(DropdownBox dropdown, int selected, bool allowCustomTrain)
@@ -720,6 +777,24 @@ namespace CIM2.Bus
         private static void ResizeCollider(BoxCollider collider, float width, float height)
         {
             collider.size = new Vector3(width, height, collider.size.z);
+        }
+
+        internal static void PrioritizeDialogHits(Transform root)
+        {
+            // NGUI chooses the closest physical hit, independently of widget draw depth.
+            // Keep the frame and its cover behind cells, inputs, and nested arrows.
+            foreach (BoxCollider hit in root.GetComponentsInChildren(typeof(BoxCollider), true))
+            {
+                if (hit.transform == root) continue;
+                int level = 0;
+                for (Transform part = hit.transform; part != root; part = part.parent) level++;
+                bool cover = hit.transform.parent == root && hit.name == "Cover";
+                Vector3 center = hit.center;
+                Vector3 inFrame = root.InverseTransformPoint(hit.transform.TransformPoint(center));
+                inFrame.z = cover ? 0.25f : -0.2f * level;
+                hit.center = hit.transform.InverseTransformPoint(root.TransformPoint(inFrame));
+                hit.size = new Vector3(hit.size.x, hit.size.y, 0);
+            }
         }
 
         private static void SetHitDepth(BoxCollider collider, float z)

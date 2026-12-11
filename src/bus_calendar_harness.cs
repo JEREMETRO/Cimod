@@ -54,9 +54,11 @@ internal static class BusCalendarHarness
         Calendar.ValidateServiceDayChange(sunday, Day(Direction.Down, 1, new ServicePeriod(300, 360, 0)));
         Throws(delegate { Calendar.ValidateServiceDayChange(sunday,
             Day(Direction.Down, 1, new ServicePeriod(359, 420, 10))); }, "Sunday overnight overlaps Monday");
-        Throws(delegate { Calendar.ValidateServiceDayChange(
-            Day(Direction.Down, 0, new ServicePeriod(1380, 360, 15)),
-            Day(Direction.Down, 1, new ServicePeriod(360, 420, 10))); }, "same-minute departures at a shared boundary");
+        var exactSunday = Day(Direction.Down, 0, new ServicePeriod(1380, 360, 15));
+        var monday = Day(Direction.Down, 1, new ServicePeriod(360, 420, 10));
+        Calendar.ValidateServiceDayChange(exactSunday, monday);
+        Equal(Minutes(1785), Calendar.ExpandDay(exactSunday, monday)[27].Ticks,
+            "the preceding service yields the shared boundary");
         Throws(delegate { Calendar.ValidateServiceDayChange(
             Day(Direction.Down, 6, new ServicePeriod(1380, 361, 15)),
             Day(Direction.Down, 0)); }, "06:01 is outside the next-day limit");
@@ -111,7 +113,7 @@ internal static class BusCalendarHarness
         Equal(1, departures[2].PeriodIndex, "shared boundary belongs to the period that starts there");
 
         Departure[] midnight = Calendar.ExpandDay(Day(Direction.Down, 1, new ServicePeriod(1439, 1440, 1)));
-        Equal(1, midnight.Length, "24:00 exclusive for the last regular period");
+        Equal(2, midnight.Length, "the last regular period keeps midnight without an operating successor");
         Equal(Minutes(1439), midnight[0].Ticks, "first minute");
     }
 
@@ -126,7 +128,8 @@ internal static class BusCalendarHarness
             Equal(boundaries[index + 1], periods[index].EndMinute, "default end");
         }
         Equal(0, Calendar.ExpandDay(Day(Direction.Down, 1, periods)).Length, "default stopped");
-        Equal(1440, Calendar.ExpandDay(Day(Direction.Down, 1, Calendar.CreateDefaultPeriods(1))).Length,
+        Equal(1440, Calendar.ExpandDay(Day(Direction.Down, 1, Calendar.CreateDefaultPeriods(1)),
+            Day(Direction.Down, 2, Calendar.CreateDefaultPeriods(1))).Length,
             "whole day with one minute headway");
 
 
