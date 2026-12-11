@@ -31,8 +31,17 @@ def install_native_spawner(module, runtime_type):
     if any(str(m.Name).startswith("CIM2_Bus") for m in owner.Methods):
         raise ValueError("A directional native helper is already present")
     originals = list(original.Body.Instructions)
-    delta = originals[-1].Offset - 0x789
-    by_offset = {i.Offset - delta: i for i in originals}
+    # Restoring a signed timetable backup can leave Cecil instruction offsets
+    # stale until the module is written. Recalculate offsets from the opcodes
+    # and operands before validating and cloning the native spawning layout.
+    offsets = []
+    cursor = 0
+    for instruction in originals:
+        offsets.append(cursor)
+        cursor += instruction.GetSize()
+    delta = offsets[-1] - 0x789
+    normalized = [offset - delta for offset in offsets]
+    by_offset = dict(zip(normalized, originals))
     required = {
         0x47F:"m_nextDeparture", 0x485:"m_departureOffset", 0x492:"m_depot",
         0x498:"m_nextSizeClass", 0x49E:"m_nextTrainConfiguration", 0x4A4:"DepartVehicle",
@@ -58,7 +67,7 @@ def install_native_spawner(module, runtime_type):
     for p in list(bridge.Parameters)[1:]:
         native.Parameters.Add(ParameterDefinition(p.Name,p.Attributes,p.ParameterType))
     args = {str(p.Name):p for p in native.Parameters}
-    copies = dict(zip((i.Offset-delta for i in originals), list(native.Body.Instructions)))
+    copies = dict(zip(normalized, native.Body.Instructions))
     instructions = native.Body.Instructions
     while instructions[0] != copies[0x47E]:
         instructions.RemoveAt(0)

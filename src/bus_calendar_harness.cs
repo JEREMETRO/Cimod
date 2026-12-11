@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 using CIM2.Bus;
 
 internal static class BusCalendarHarness
@@ -137,6 +139,37 @@ internal static class BusCalendarHarness
             Equal(0, departures[index].OperatingDay, "after-midnight operating day");
             Equal(0, departures[index].PeriodIndex, "source period");
         }
+    }
+
+    private static void SmoothingExhaustsCountPreservingIntervals()
+    {
+        for (int span = 28; span <= 180; span += 7)
+            for (int original = 3; original <= 35; original += 4)
+                for (int nextInterval = 5; nextInterval <= 35; nextInterval += 6)
+                {
+                    int end = 360 + span;
+                    var source = new ServicePeriod(360, end, original);
+                    var next = new ServicePeriod(end, end + 90, nextInterval);
+                    ServicePeriod actual = TimetableConversion.SmoothHeadway(source, next);
+                    int originalCount = (span - 1) / original + 1;
+                    Equal(originalCount, (span - 1) / actual.IntervalMinutes + 1, "preserve the count at every tested seam");
+                    if (originalCount == 1)
+                    {
+                        Equal(original, actual.IntervalMinutes, "a single-trip period has no cadence to adjust");
+                        continue;
+                    }
+
+                    double actualError = Math.Abs(span - (originalCount - 1) * actual.IntervalMinutes
+                        - (actual.IntervalMinutes + nextInterval) / 2.0);
+                    for (int alternate = 1; alternate <= span; alternate++)
+                    {
+                        if ((span - 1) / alternate + 1 != originalCount) continue;
+                        double alternativeError = Math.Abs(span - (originalCount - 1) * alternate
+                            - (alternate + nextInterval) / 2.0);
+                        if (alternativeError < actualError)
+                            throw new Exception("A better count-preserving interval was available.");
+                    }
+                }
     }
 
     private static void AdjacentOperatingDaysMustNotOverlap()
@@ -575,12 +608,67 @@ internal static class BusCalendarHarness
         Equal(original[original.Length-1].Ticks, restored[restored.Length-1].Ticks, "32 period legacy conversion last departure");
     }
 
-    public static int Main()
+    private static void GridImportKeepsTheEveningPhaseAndSharedEnds()
+    {
+        var table = new LegacyTimetable(2, Minutes(1245), Minutes(1385), Minutes(20), 3, 0,
+            new[] { Minutes(1245), Minutes(1265), Minutes(1285), Minutes(1305),
+                Minutes(1325), Minutes(1345), Minutes(1365), Minutes(1385) });
+        DaySchedule fitted = TimetableConversion.ImportFittedDay(1, Direction.Down, new[] { table });
+        Departure[] trips = Calendar.ExpandDay(fitted);
+        Equal(Minutes(1385), trips[trips.Length - 1].Ticks, "old closing departure remains");
+        foreach (Departure trip in trips)
+            Equal(5L, (trip.Ticks / Calendar.TicksPerMinute) % 20, "old evening phase remains");
+
+        DaySchedule day = Day(Direction.Down, 1, new ServicePeriod(840, 990, 10),
+            new ServicePeriod(990, 1020, 10), new ServicePeriod(1020, 1110, 5),
+            new ServicePeriod(1110, 1150, 10));
+        DaySchedule afterSave = Calendar.TrimUnusedEnds(day, null);
+        Equal(990, afterSave.Periods[0].EndMinute, "16:30 display endpoint");
+        Equal(1110, afterSave.Periods[2].EndMinute, "18:30 display endpoint");
+        int shared = 0;
+        foreach (Departure trip in Calendar.ExpandDay(afterSave))
+            if (trip.Ticks == Minutes(990)) { ++shared; Equal(1, trip.PeriodIndex, "later period owns seam"); }
+        Equal(1, shared, "16:30 appears once");
+
+        DaySchedule irregular = Day(Direction.Down, 1, new ServicePeriod(990, 1110, 11),
+            new ServicePeriod(1110, 1150, 10));
+        Equal(1100, Calendar.TrimUnusedEnds(irregular, null).Periods[0].EndMinute, "off-cadence end closes");
+    }
+
+    private static void VerifyExtractedTimetableFits(string path)
+    {
+        foreach (string row in File.ReadAllLines(path))
+        {
+            string[] columns = row.Split('|');
+            int day = Int32.Parse(columns[1]);
+            var tables = new List<LegacyTimetable>();
+            foreach (string table in columns[2].Split(';'))
+            {
+                string[] fields = table.Split(':');
+                var ticks = new List<long>();
+                if (fields[1].Length > 0)
+                    foreach (string minute in fields[1].Split(',')) ticks.Add(Minutes(Int32.Parse(minute)));
+                tables.Add(new LegacyTimetable(1 << day, 0, 0, 0, Int32.Parse(fields[0]), 0, ticks));
+            }
+            DaySchedule fitted = TimetableConversion.ImportFittedDay(day, Direction.Down, tables.ToArray());
+            if (fitted == null) throw new Exception("No fit for " + columns[0] + " day " + day);
+            var actual = new List<string>();
+            foreach (Departure trip in Calendar.ExpandDay(fitted))
+                actual.Add((trip.Ticks / Calendar.TicksPerMinute) + ":" + trip.PreferSize);
+            string value = String.Join(",", actual.ToArray());
+            Equal(columns[3], value, columns[0] + " day " + day);
+        }
+    }
+
+    public static int Main(string[] args)
     {
         try
         {
+            if (args.Length > 0) VerifyExtractedTimetableFits(args[0]);
+            GridImportKeepsTheEveningPhaseAndSharedEnds();
             ThirtyTwoPeriodsProjectToLegacy();
             SundayOwnsDeparturesAfterMidnight();
+            SmoothingExhaustsCountPreservingIntervals();
             ImportedEditableTimesDriveDepartures();
             AdjacentOperatingDaysMustNotOverlap();
             BalanceIsPerOperatingDay();

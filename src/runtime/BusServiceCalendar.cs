@@ -559,8 +559,13 @@ namespace CIM2.Bus
             for (int i = 0; i < periods.Length; ++i)
             {
                 ServicePeriod period = periods[i];
-                if (period.IntervalMinutes != 0 && period.ImportedRows == null && last[i] < period.EndTicks)
-                    periods[i] = period.WithEndOfService(last[i]);
+                if (period.IntervalMinutes == 0 || period.ImportedRows != null || last[i] >= period.EndTicks)
+                    continue;
+                long interval = period.IntervalMinutes * TicksPerMinute;
+                bool scheduledEnd = period.IntervalMinutes == ServicePeriod.FirstAndLast ||
+                    (period.IntervalMinutes != ServicePeriod.FirstOnly && (period.EndTicks - period.StartTicks) % interval == 0);
+                bool covered = scheduledEnd && ValidateAndGetLastTick(day, next, i) < period.EndTicks;
+                if (!covered) periods[i] = period.WithEndOfService(last[i]);
             }
             return new DaySchedule(day.Direction, day.OperatingDay, periods);
         }

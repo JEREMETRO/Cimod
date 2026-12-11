@@ -50,6 +50,8 @@ internal static class BusTimetableNativeUiHarness
         foreach (string query in new[] { "103N", "5003", "公交2路", "无轨102", "202", "201P", "１０３ｎ" })
             Check(BusTimetableSearchMenu.Filter(query, false, choices, search).Length == 1, "Line search failed: " + query);
         Check(BusTimetableSearchMenu.Filter("5001", false, choices, search).Length == 4, "Current line search must offer its four day groups.");
+        Check(BusTimetableSearchMenu.Filter("不存在的编号9999", false, choices, search).Length == 0,
+            "Unknown route queries must produce an empty result.");
         Check(BusTimetableSearchMenu.Filter("客流", true, new[] { "均衡", "大客流", "+ 创建时刻表" }, search)[0] == 1,
             "The default menu must use the same fuzzy line filter.");
         Check(BusTimetableSearchMenu.VisibleDropdownRows(100, 0, 1080) == 16
@@ -63,6 +65,17 @@ internal static class BusTimetableNativeUiHarness
             && trimmed.Periods[2].EndMinute == 500
             && Calendar.ExpandDay(closeDay).Length == Calendar.ExpandDay(trimmed).Length,
             "Saving must close unused ends without dropping scheduled departures or changing stopped periods.");
+        var evening = new DaySchedule(Direction.Down, 1, new[] { new ServicePeriod(990, 1110, 11, 3, 0),
+            new ServicePeriod(1110, 1260, 13, 3, 0) });
+        DaySchedule trimmedEvening = Calendar.TrimUnusedEnds(evening, null);
+        Check(trimmedEvening.Periods[0].EndMinute == 1100 && trimmedEvening.Periods[1].StartMinute == 1110
+            && trimmedEvening.Periods[0].PreferSize == 3
+            && Calendar.ExpandDay(evening).Length == Calendar.ExpandDay(trimmedEvening).Length,
+            "The 16:30 row must close at 18:20, and 18:30 must stay the next row's first trip.");
+        var late = new DaySchedule(Direction.Down, 0, new[] { new ServicePeriod(1380, 1440, 20) });
+        var early = new DaySchedule(Direction.Down, 1, new[] { new ServicePeriod(0, 60, 20) });
+        Check(Calendar.TrimUnusedEnds(late, early).Periods[0].EndMinute == 1440,
+            "A following day's 00:00 departure owns the shared midnight boundary.");
         int minutes;
         Check(TimetableValue.TryRead("24:00", TimetableValue.End, out minutes) && minutes == 1440,
             "Midnight at the end of the operating day was lost.");
@@ -735,6 +748,28 @@ internal static class BusTimetableNativeUiHarness
         }
         Check(Calendar.ExpandDay(draft.GetDay(Direction.Down, 5))[0].Ticks == start + Calendar.TicksPerMinute,
             "Friday was merged into the Monday–Thursday group.");
+        MethodInfo copy = window.GetMethod("CopyOwnGroup", PrivateStatic);
+        var copiedPages = copy.Invoke(null, new[] { pages, (object)1, (object)0 });
+        var copiedDraft = (BusTimetableDraft)makeDraft.Invoke(editor, new[] { copiedPages, (object)false });
+        for (int weekday = 1; weekday <= 4; weekday++)
+        {
+            Check(Calendar.ExpandDay(copiedDraft.GetDay(Direction.Down, weekday))[0].Ticks == start + Calendar.TicksPerMinute,
+                "Copy Friday to Monday through Thursday must target the selected group.");
+            Check(Calendar.ExpandDay(copiedDraft.GetDay(Direction.Up, weekday))[0].Ticks == later + Calendar.TicksPerMinute,
+                "Copying within a line must preserve separate directional timetables.");
+        }
+        foreach (int untouched in new[] { 0, 5, 6 })
+            for (int direction = 0; direction < 2; direction++)
+            {
+                ServicePeriod[] before = draft.GetDay((Direction)direction, untouched).Periods;
+                ServicePeriod[] after = copiedDraft.GetDay((Direction)direction, untouched).Periods;
+                Check(before.Length == after.Length, "Copying changed the number of periods on an unselected day.");
+                for (int row = 0; row < before.Length; row++)
+                    Check(before[row].StartTicks == after[row].StartTicks && before[row].EndTicks == after[row].EndTicks
+                        && before[row].IntervalMinutes == after[row].IntervalMinutes
+                        && before[row].PreferSize == after[row].PreferSize,
+                        "Copying a day group changed a row on an unselected day.");
+            }
 
         input.Up[1] = new ServicePeriod[0];
         pages = createPages.Invoke(null, new object[] { input.Down, input.Up });

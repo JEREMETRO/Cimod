@@ -7,6 +7,10 @@ BACKUP='CIM2_BusOriginal_'
 # Verify the complete historical contract, including its actual holder, before
 # detaching any helpers. Other components' generated types stay untouched.
 LEGACY_CONTRACTS = {
+    '<PrivateImplementationDetails>{18F6F726-CECB-4D74-8348-82EA4E47A033}':
+        '9fd952137257357e478585597db95d42235188c873722ad7e690ef56cc10c1f3',
+    '<PrivateImplementationDetails>{83062811-D574-46BB-B30E-B886A511FEDB}':
+        '6dde7d6f94fd573aa949ad6954af5e1c709598508625b229bd7f6ce81f1bd5d7',
     '<PrivateImplementationDetails>{5D556F69-DC85-4B81-9AF5-A51EA1373622}':
         'd31bf82f15f3836786effc6a8b731e694a914aaa361559d943ea41d7082fabd0',
     '<PrivateImplementationDetails>{BE4AFB5F-4324-4C80-B166-B67278E586E0}':

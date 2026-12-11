@@ -288,6 +288,332 @@ namespace CIM2.Bus
             return new PairedDay(ImportLegacy(operatingDay, Direction.Down, tables));
         }
 
+        private sealed class FitWindow
+        {
+            internal int Low, High;
+            internal readonly List<LegacyDeparture> Rows = new List<LegacyDeparture>();
+            internal int First { get { return Minute(Rows[0]); } }
+            internal int Last { get { return Minute(Rows[Rows.Count - 1]); } }
+            internal double Reference { get { return (Last - First) / (double)Math.Max(1, Rows.Count - 1); } }
+        }
+
+        private sealed class FitChoice
+        {
+            internal int Start, End, Interval;
+            internal double Cost;
+            internal FitChoice Previous;
+        }
+
+        private static int Minute(LegacyDeparture departure)
+        {
+            return (int)(departure.Ticks / Calendar.TicksPerMinute);
+        }
+
+        internal static DaySchedule ImportFittedDay(int day, Direction direction, LegacyTimetable[] tables)
+        {
+            return FitRawDay(day, direction, CollectLegacyDay(day, tables));
+        }
+
+        internal static DaySchedule FitPreservedLegacyDay(DaySchedule day)
+        {
+            var rows = new List<LegacyDeparture>();
+            foreach (ServicePeriod period in day.Periods)
+            {
+                if (period.ImportedRows != null) rows.AddRange(period.ImportedRows);
+                else if (period.IntervalMinutes != 0) return day;
+            }
+            if (rows.Count == 0) return day;
+            rows.Sort(LegacyDeparture.Compare);
+            return FitRawDay(day.OperatingDay, day.Direction, rows) ?? day;
+        }
+
+        private static DaySchedule FitRawDay(int day, Direction direction, List<LegacyDeparture> rows)
+        {
+            var periods = new List<ServicePeriod>();
+            foreach (LegacyDeparture departure in rows)
+                if (departure.Ticks % Calendar.TicksPerMinute != 0 ||
+                    departure.Ticks > Calendar.TicksPerDay + 6 * TimeSpan.TicksPerHour)
+                    return null;
+
+            ServicePeriod[] defaults = Calendar.CreateDefaultPeriods();
+            if (rows.Count == 0) return new DaySchedule(direction, day, defaults);
+            int start = 0;
+            while (start < rows.Count)
+            {
+                int end = start + 1;
+                while (end < rows.Count && rows[end].Ticks - rows[end - 1].Ticks < StopThreshold) ++end;
+                List<FitWindow> windows = ReadFitWindows(rows, start, end, defaults);
+                if (!FitBlock(windows, periods, day >= 1 && day <= 5)) return null;
+                start = end;
+            }
+            if (periods.Count > 32) return null;
+            return new DaySchedule(direction, day, periods);
+        }
+
+        internal static void LinkFittedOperatingDays(DaySchedule[] week)
+        {
+            for (int day = 0; day < week.Length; ++day)
+            {
+                DaySchedule current = week[day];
+                DaySchedule next = week[Calendar.NextDay(day)];
+                var periods = current.Periods;
+                if (periods.Length == 0 || next.PeriodCount == 0) continue;
+                int last = periods.Length - 1;
+                ServicePeriod final = periods[last];
+                ServicePeriod following = next.PeriodAt(0);
+                if (final.ImportedRows != null || final.IntervalMinutes <= 0
+                    || final.IntervalMinutes >= ServicePeriod.FirstAndLast
+                    || following.ImportedRows != null || following.IntervalMinutes == 0)
+                    continue;
+                long end = final.EndTicks + final.IntervalMinutes * Calendar.TicksPerMinute;
+                if (end > Calendar.TicksPerDay + 6 * TimeSpan.TicksPerHour
+                    || end != Calendar.TicksPerDay + following.StartTicks) continue;
+                periods[last] = final.WithEndOfService(end);
+                week[day] = new DaySchedule(current.Direction, current.OperatingDay, periods);
+            }
+        }
+
+        private static List<FitWindow> ReadFitWindows(List<LegacyDeparture> rows, int start, int end, ServicePeriod[] defaults)
+        {
+            var windows = new List<FitWindow>();
+            while (start < end)
+            {
+                int bucket = FindBucket(defaults, rows[start].Ticks);
+                int midnight = Minute(rows[start]) / 1440 * 1440;
+                var window = new FitWindow { Low = midnight + defaults[bucket].StartMinute, High = midnight + defaults[bucket].EndMinute };
+                while (start < end && Minute(rows[start]) < window.High) window.Rows.Add(rows[start++]);
+                int cut = FindCadenceChange(window);
+                if (cut > window.Low && cut < window.High)
+                {
+                    var later = new FitWindow { Low = cut, High = window.High };
+                    int index = window.Rows.FindIndex(delegate(LegacyDeparture row) { return Minute(row) >= cut; });
+                    if (index > 0)
+                    {
+                        later.Rows.AddRange(window.Rows.GetRange(index, window.Rows.Count - index));
+                        window.Rows.RemoveRange(index, window.Rows.Count - index);
+                        window.High = cut;
+                        windows.Add(window);
+                        windows.Add(later);
+                        continue;
+                    }
+                }
+                windows.Add(window);
+            }
+            return windows;
+        }
+
+        private static int FindCadenceChange(FitWindow window)
+        {
+            int n = window.Rows.Count;
+            var gaps = new int[Math.Max(0, n - 1)];
+            for (int i = 0; i < gaps.Length; ++i) gaps[i] = Minute(window.Rows[i + 1]) - Minute(window.Rows[i]);
+            if (gaps.Length >= 4 && gaps[0] * 1.65 <= gaps[1] && gaps[1] >= 30)
+            {
+                bool stable = true;
+                for (int i = 2; i < gaps.Length; ++i) stable &= gaps[i] == gaps[1];
+                if (stable) return RoundUpFive(Minute(window.Rows[2]));
+            }
+            double best = 0;
+            int cut = -1;
+            for (int i = 2; i < n - 1; ++i)
+            {
+                int low = Math.Max(0, i - 3), rightEnd = Math.Min(i + 3, gaps.Length);
+                double a = MedianGap(gaps, low, i), b = MedianGap(gaps, i, rightEnd);
+                if (Math.Min(a, b) < 1 || Math.Max(a, b) < 1.65 * Math.Min(a, b) || Math.Abs(a - b) < 4)
+                    continue;
+                if (rightEnd - i < 2 && Math.Abs(a - b) < 30) continue;
+                if ((rightEnd - i >= 2 && !StableGaps(gaps, low, i, a)) || !StableGaps(gaps, i, rightEnd, b))
+                    continue;
+                double strength = Math.Abs(a - b) * Math.Min(i - low, rightEnd - i);
+                if (strength <= best) continue;
+                best = strength;
+                cut = RoundUpFive(Minute(window.Rows[i]));
+            }
+            return cut;
+        }
+
+        private static bool StableGaps(int[] gaps, int start, int end, double median)
+        {
+            for (int i = start; i < end; ++i)
+                if (Math.Abs(gaps[i] - median) > Math.Max(2, median * .25)) return false;
+            return true;
+        }
+
+        private static double MedianGap(int[] gaps, int start, int end)
+        {
+            var sorted = new int[end - start];
+            Array.Copy(gaps, start, sorted, 0, sorted.Length);
+            Array.Sort(sorted);
+            return (sorted[(sorted.Length - 1) / 2] + sorted[sorted.Length / 2]) / 2.0;
+        }
+
+        private static int RoundUpFive(int minute) { return (minute + 4) / 5 * 5; }
+
+        private static List<FitChoice> FitChoices(FitWindow w, bool first, bool last)
+        {
+            var options = new List<FitChoice>();
+            if ((first && w.First % 5 != 0) || (last && w.Last % 5 != 0)) return options;
+            int low = RoundUpFive(w.Low) - (w.Low % 1440 != 0 ? 5 : 0);
+            int high = (w.High - 1) / 5 * 5 + (w.High % 1440 != 0 ? 5 : 0);
+            int n = w.Rows.Count;
+            for (int start = first ? w.First : low; start <= (first ? w.First : high); start += 5)
+            {
+                if (Math.Abs(start - w.First) > 20) continue;
+                for (int end = last ? w.Last : start; end <= (last ? w.Last : high); end += 5)
+                {
+                    if (end < start || Math.Abs(end - w.Last) > 20) continue;
+                    int span = end - start;
+                    if ((span == 0 && n > 2) || (span != 0 && n == 1)) continue;
+                    double shift = 0;
+                    for (int i = 0; i < n; ++i)
+                        shift += Math.Abs(start + span * i / (double)Math.Max(1, n - 1) - Minute(w.Rows[i]));
+                    shift /= n;
+                    if (shift > 18) continue;
+                    int maxDifference = Math.Max(1, (int)Math.Round(n * .18));
+                    for (int h = span == 0 ? 0 : 1; h <= span; ++h)
+                    {
+                        if (h > 0 && span % h != 0) continue;
+                        int count = h == 0 ? 1 : span / h + 1;
+                        if (Math.Abs(count - n) > maxDifference) continue;
+                        int outside = (start < w.Low ? 1 : 0) + (end >= w.High ? 1 : 0);
+                        options.Add(new FitChoice { Start = start, End = end, Interval = h,
+                            Cost = 62.0 * Math.Abs(count - n) / n + shift * (n <= 3 ? 2.8 : 1.1) + outside * 1.5 });
+                    }
+                }
+            }
+            return options;
+        }
+
+        private static bool FitBlock(List<FitWindow> windows, List<ServicePeriod> output, bool weekday)
+        {
+            double[] trends = FitTrends(windows, weekday);
+            List<FitChoice> previous = null;
+            for (int i = 0; i < windows.Count; ++i)
+            {
+                List<FitChoice> choices = FitChoices(windows[i], i == 0, i == windows.Count - 1);
+                if (i != 0)
+                {
+                    int old = windows[i].First - windows[i - 1].Last;
+                    int maximum = old;
+                    double change = trends[i] - trends[i - 1];
+                    int direction = trends[i] == 0 || trends[i - 1] == 0 || Math.Abs(change) < .7 ? 0 : Math.Sign(change);
+                    foreach (FitChoice option in choices)
+                    {
+                        double best = Double.PositiveInfinity;
+                        foreach (FitChoice before in previous)
+                        {
+                            int gap = option.Start - before.End;
+                            if (gap < 5 || gap > maximum) continue;
+                            bool both = option.Interval > 0 && before.Interval > 0;
+                            double target = both ? (option.Interval + before.Interval) / 2.0 : old;
+                            int delta = option.Interval - before.Interval;
+                            double shape = direction != 0 ? Math.Max(0, -direction * delta) * 2.4 : Math.Max(0, Math.Abs(delta) - 1) * .65;
+                            double cost = before.Cost + 1.1 * Math.Abs(gap - target) + .65 * Math.Abs(gap - old)
+                                + (both ? shape + .23 * Math.Abs(delta - (direction == 0 ? 0 : change)) : 0);
+                            if (cost >= best) continue;
+                            best = cost;
+                            option.Previous = before;
+                        }
+                        option.Cost += best;
+                    }
+                    choices.RemoveAll(delegate(FitChoice option) { return Double.IsInfinity(option.Cost); });
+                }
+                if (choices.Count == 0) return false;
+                previous = choices;
+            }
+            FitChoice pick = previous[0];
+            foreach (FitChoice option in previous) if (option.Cost < pick.Cost) pick = option;
+            var periods = new ServicePeriod[windows.Count];
+            FitChoice next = null;
+            for (int i = windows.Count - 1; i >= 0; --i)
+            {
+                LegacyDeparture largest = windows[i].Rows[0];
+                foreach (LegacyDeparture row in windows[i].Rows) if (row.PreferSize > largest.PreferSize) largest = row;
+                int end = pick.End;
+                if (next != null && pick.Interval > 0 && end + pick.Interval == next.Start) end = next.Start;
+                periods[i] = ServicePeriod.Exact(pick.Start * Calendar.TicksPerMinute, end * Calendar.TicksPerMinute,
+                    pick.Interval > 0 ? pick.Interval : ServicePeriod.FirstOnly, largest.PreferSize, largest.TrainConfiguration);
+                next = pick;
+                pick = pick.Previous;
+            }
+            output.AddRange(periods);
+            return true;
+        }
+
+        private static double[] FitTrends(List<FitWindow> windows, bool weekday)
+        {
+            var result = new double[windows.Count];
+            var indexes = new List<int>();
+            var raw = new List<double>();
+            int noon = -1;
+            for (int i = 0; i < windows.Count; ++i)
+            {
+                FitWindow w = windows[i];
+                if (w.Rows.Count < 2) continue;
+                if (w.Low >= 720 && noon < 0) noon = indexes.Count;
+                indexes.Add(i);
+                result[i] = w.Reference;
+                raw.Add(Math.Log(Math.Max(1, w.Reference)));
+            }
+            if (indexes.Count < 4 || windows[indexes[indexes.Count - 1]].High - windows[indexes[0]].Low < 360)
+                return result;
+            var fitted = new List<double>();
+            if (weekday && noon >= 3 && raw.Count - noon >= 3
+                && windows[indexes[indexes.Count - 1]].Low >= 990 && windows[indexes[0]].Low < 450)
+            {
+                fitted.AddRange(FitPeak(raw.GetRange(0, noon)));
+                fitted.AddRange(FitPeak(raw.GetRange(noon, raw.Count - noon)));
+            }
+            else fitted.AddRange(FitPeak(raw));
+            for (int i = 0; i < fitted.Count; ++i) result[indexes[i]] = Math.Exp(fitted[i]);
+            return result;
+        }
+
+        private static double[] FitPeak(List<double> raw)
+        {
+            double best = Double.PositiveInfinity;
+            double[] winning = null;
+            for (int peak = 0; peak < raw.Count; ++peak)
+            {
+                double[] left = FitMonotone(raw, 0, peak + 1, false);
+                double[] right = FitMonotone(raw, peak, raw.Count - peak, true);
+                var fit = new double[raw.Count];
+                Array.Copy(left, fit, peak);
+                Array.Copy(right, 1, fit, peak + 1, right.Length - 1);
+                fit[peak] = Math.Min(left[peak], right[0]);
+                double error = 0;
+                for (int i = 0; i < fit.Length; ++i) error += (fit[i] - raw[i]) * (fit[i] - raw[i]);
+                if (error >= best) continue;
+                best = error;
+                winning = fit;
+            }
+            return winning;
+        }
+
+        private static double[] FitMonotone(List<double> raw, int first, int size, bool increasing)
+        {
+            var sums = new double[size];
+            var lengths = new int[size];
+            int blocks = 0;
+            int sign = increasing ? 1 : -1;
+            for (int i = 0; i < size; ++i)
+            {
+                sums[blocks] = sign * raw[first + i];
+                lengths[blocks++] = 1;
+                while (blocks > 1 && sums[blocks - 2] / lengths[blocks - 2] > sums[blocks - 1] / lengths[blocks - 1])
+                {
+                    --blocks;
+                    sums[blocks - 1] += sums[blocks];
+                    lengths[blocks - 1] += lengths[blocks];
+                }
+            }
+            var fit = new double[size];
+            int index = 0;
+            for (int i = 0; i < blocks; ++i)
+                for (int j = 0; j < lengths[i]; ++j) fit[index++] = sign * sums[i] / lengths[i];
+            return fit;
+        }
+
         internal static DaySchedule UseEditablePeriods(DaySchedule day)
         {
             ServicePeriod[] periods = day.Periods;

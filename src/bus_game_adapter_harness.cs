@@ -300,9 +300,13 @@ internal static class BusGameAdapterHarness
             var city = new City(dual);
             BusGameAdapter.EnsureWorldRegistered(city.State);
             var singleTarget = (BusTimetableCopySource)Call("CopySource", city.Line, false);
-            Check(singleTarget.Up == null && singleTarget.Down[1][1].StartTicks ==
-                BusDualDispatch.GetSchedule(city.Line, Direction.Down, 1).Periods[1].StartTicks,
+            Departure[] original = Calendar.ExpandDay(BusDualDispatch.GetSchedule(city.Line, Direction.Down, 1));
+            Departure[] copy = Calendar.ExpandDay(new DaySchedule(Direction.Down, 1, singleTarget.Down[1]));
+            Check(singleTarget.Up == null && copy.Length == original.Length,
                 "A single-depot target must copy the source downward timetable only.");
+            for (int i = 0; i < copy.Length; ++i)
+                Check(copy[i].Ticks == original[i].Ticks && copy[i].PreferSize == original[i].PreferSize,
+                    "A single-depot copy changed a downward departure.");
             var dualTarget = (BusTimetableCopySource)Call("CopySource", city.Line, true);
             Check(dualTarget.Up != null, "A dual-depot target lost the upward timetable.");
             if (!dual)

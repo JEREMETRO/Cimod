@@ -324,6 +324,11 @@ namespace CIM2.Bus
 
         private static DaySchedule ImportDay(int day, Direction direction, LegacyTimetable[] native, bool preserveExact)
         {
+            if (!preserveExact)
+            {
+                DaySchedule fit = TimetableConversion.ImportFittedDay(day, direction, native);
+                if (fit != null) return fit;
+            }
             DaySchedule nominal = TimetableConversion.ImportLegacy(day, direction, native).Schedule;
             if (!preserveExact)
                 return TimetableConversion.UseEditablePeriods(nominal);
@@ -360,6 +365,7 @@ namespace CIM2.Bus
             down = new DaySchedule[Calendar.DaysPerWeek];
             for (int day = 0; day < down.Length; day++)
                 down[day] = ImportDay(day, Direction.Down, native, preserveExact);
+            if (!preserveExact) TimetableConversion.LinkFittedOperatingDays(down);
             up = dual ? CopyUpwardWeek(down) : null;
         }
 
@@ -382,8 +388,8 @@ namespace CIM2.Bus
                 if (TimetableConversion.LegacyDayMatches(day, baseline, actual))
                 {
                     if (preserveExact) continue;
-                    down[day] = TimetableConversion.UseEditablePeriods(down[day]);
-                    if (dual) up[day] = TimetableConversion.UseEditablePeriods(up[day]);
+                    down[day] = TimetableConversion.FitPreservedLegacyDay(down[day]);
+                    if (dual) up[day] = TimetableConversion.FitPreservedLegacyDay(up[day]);
                     changed |= !Object.ReferenceEquals(savedDown[day], down[day]) || dual && !Object.ReferenceEquals(savedUp[day], up[day]);
                     continue;
                 }

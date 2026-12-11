@@ -534,7 +534,7 @@ namespace CIM2.Bus
             if (error.Message == TimetableConflict.FollowingDay) return "与次日时段重叠！";
             if (error.Message == TimetableConflict.SameDay) return "当日时段重叠！";
             if (error.Message.Contains("06:00")) return "跨日不得超过 06:00";
-            if (error.Message.Contains("班距")) return "班距无效";
+            if (error.Message.Contains("班距")) return "使用合法的间隔！";
             if (error.Message.Contains("开始时间")) return "开始时间无效";
             if (error.Message.Contains("结束时间")) return "结束时间无效";
             return "请检查时段设置";
@@ -1299,7 +1299,11 @@ namespace CIM2.Bus
 
         internal void PressSearchField(bool defaults)
         {
-            if (searchMenu != null && searchMenu.Defaults == defaults) return;
+            if (searchMenu != null && searchMenu.Defaults == defaults)
+            {
+                (defaults ? defaultSearchField : copySearchField).QueueFocus();
+                return;
+            }
             OpenSearchMenu(defaults ? defaultSource : copySource, defaults);
         }
 
@@ -2066,6 +2070,7 @@ namespace CIM2.Bus
         private DropdownBox dropdown;
         private UIInput input;
         private bool defaults;
+        private bool waitingForPointerRelease;
 
         internal static BusTimetableSearchField Attach(DropdownBox dropdown, BusTimetableWindow owner, bool defaults)
         {
@@ -2095,11 +2100,27 @@ namespace CIM2.Bus
             input.label.gameObject.SetActive(true);
             input.enabled = true;
             input.text = String.Empty;
+            QueueFocus();
+        }
+
+        internal void QueueFocus()
+        {
+            waitingForPointerRelease = true;
+        }
+
+        private void LateUpdate()
+        {
+            // NGUI assigns focus to the object that received the mouse-up.
+            // Opening from the arrow must focus the text only after that click.
+            if (!waitingForPointerRelease || Input.GetMouseButton(0)) return;
+            waitingForPointerRelease = false;
+            input.selected = false;
             input.selected = true;
         }
 
         internal void FinishSearch()
         {
+            waitingForPointerRelease = false;
             if (input.selected) input.selected = false;
             input.enabled = false;
             input.label.gameObject.SetActive(false);
