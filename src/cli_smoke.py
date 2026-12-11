@@ -84,6 +84,30 @@ def packaged_runtime_test(path: Path) -> dict:
     return {'ok': True, 'path': str(target), 'sequence': sequence, 'native_game_started': False}
 
 
+def _timetable_upgrade_smoke_test(target: Path) -> dict:
+    """Exercise the normal settings read, upgrade, and readback on a copied release DLL."""
+    from application.editor_service import EditorService
+    from application.editor_session import EditorSession
+    from application.settings_schema import SaveScope, ValidatedChanges
+
+    service = EditorService(target.parent / 'timetable-upgrade-backups')
+    snapshot = service.inspect(target)
+    key = 'fixes.bus_timetable'
+    upgrade_key = key + '_requires_upgrade'
+    if snapshot.values.get(key) is not True or snapshot.values.get(upgrade_key) is not True:
+        raise RuntimeError('The upgrade fixture does not contain a previous released timetable patch')
+    changes = EditorSession(snapshot).validate(SaveScope.BUS_TIMETABLE_FIX)
+    if not isinstance(changes, ValidatedChanges) or changes.dirty_keys != {key}:
+        raise RuntimeError('The settings editor did not offer a timetable-only upgrade')
+    result = service.save(snapshot, changes, SaveScope.BUS_TIMETABLE_FIX)
+    reopened = service.inspect(target)
+    expected = dict(snapshot.values, **{upgrade_key: False})
+    if not result.changed or reopened.values != expected or reopened.identity.dll_sha256 != sha256(target):
+        raise RuntimeError('Timetable upgrade readback differs from the previous settings')
+    return {'ok': True, 'before_sha256': snapshot.identity.dll_sha256,
+            'after_sha256': reopened.identity.dll_sha256, 'other_settings_preserved': True}
+
+
 def packaged_smoke_test(path: Path) -> dict:
     """Exercise bundled dnfile/pythonnet/Mono.Cecil against a disposable copy."""
     target = path.resolve()
@@ -125,6 +149,8 @@ def packaged_smoke_test(path: Path) -> dict:
         game_settings['transit_service_gap_minutes'], game_settings['transit_first_departure_buffer_minutes'],
         transit_search_strength=256)
     unified = _unified_smoke_test(game_target)
+    previous = target.with_name('PreviousTimetable.dll')
+    upgrade = {'timetable_upgrade': _timetable_upgrade_smoke_test(previous)} if previous.is_file() else {}
     return {
         "ok": True,
         "patch_version": PLAN_PATCH_VERSION,
@@ -135,4 +161,5 @@ def packaged_smoke_test(path: Path) -> dict:
         "resource_root": str(RESOURCE_ROOT),
         "backup_root": str(BACKUP_ROOT),
         "unified": unified,
+        **upgrade,
     }

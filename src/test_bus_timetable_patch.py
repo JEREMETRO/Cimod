@@ -1,5 +1,6 @@
 """Verify closed helper contracts and exception-safe original-method inspection."""
 from pathlib import Path
+import os
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -8,7 +9,7 @@ import clr
 clr.AddReference(str(ROOT / 'data/Mono.Cecil/lib/net40/Mono.Cecil.dll'))
 from Mono.Cecil import AssemblyDefinition
 from Mono.Cecil.Cil import Instruction, OpCodes
-from bus_timetable_patch import inspect, apply, contracts, _types, native_view, _targets, _method_contract, TARGETS
+from bus_timetable_patch import inspect, inspect_version, apply, contracts, _types, native_view, _targets, _method_contract, TARGETS
 from bus_hook_signatures import OWNED, NATIVE
 
 
@@ -20,7 +21,36 @@ def rejected(module):
     raise AssertionError('Changed nested runtime was accepted')
 
 
+def check_previous_release(path):
+    assembly = AssemblyDefinition.ReadAssembly(str(path))
+    try:
+        module = assembly.MainModule
+        assert inspect_version(module) == '0.3.4'
+        holder_name = '<PrivateImplementationDetails>{49B3CFB3-F46E-4DA1-81CA-47F4660ECA74}'
+        previous_holders = {name for name in _types(module) if name.startswith('<PrivateImplementationDetails>')}
+        holder = _types(module)[holder_name]
+        field = holder.Fields[0]
+        original_name = field.Name
+        field.Name = str(original_name) + '_tampered'
+        try:
+            rejected(module)
+        finally:
+            field.Name = original_name
+        with native_view(module):
+            assert holder_name not in _types(module)
+        assert previous_holders.issubset(_types(module))
+        assert apply(module, True)
+        assert inspect_version(module) == 'current'
+        assert holder_name not in _types(module)
+        assert not apply(module, True)
+    finally:
+        assembly.Dispose()
+
+
 def main():
+    previous = os.environ.get('CIMOD_PREVIOUS_TIMETABLE_DLL')
+    if previous:
+        check_previous_release(Path(previous))
     assert {('TimetableDialog', 'OnCustomizeOK', 1), ('TimetableDialog', 'OnCustomizeCancel', 0)}.issubset(set(TARGETS)), 'Native train-customization return hooks are missing'
     assembly = AssemblyDefinition.ReadAssembly(str(ROOT / 'data/test_Assembly-CSharp.dll'))
     try:

@@ -3,14 +3,17 @@ from pathlib import Path
 import base64, hashlib, json
 PREFIX='CIM2.Bus.'
 BACKUP='CIM2_BusOriginal_'
-# CLR compiler-generated array holder in the original 0.3.4 timetable DLL.
-RELEASED_ARRAYS = '<PrivateImplementationDetails>{5D556F69-DC85-4B81-9AF5-A51EA1373622}'
-RELEASED_CONTRACT = 'd31bf82f15f3836786effc6a8b731e694a914aaa361559d943ea41d7082fabd0'
-FIRST_HOTFIX_CONTRACTS = (
-    '4da920de5992b1f0750427d4fdf1c940c360783b7cdfaece9493d4934e17a5f2',  # Standalone bus
-    '1c3c2a3287d80e1d6a416c3538c5ed37926e0c90ddc1d70764bccf3027b31bcf',  # Bus with Arrival
-    '9fcb91a2b706a180758a075b6f77e3012818d047f977e1f89b4790a1d7d4285d',  # Published 0.3.4 layout hotfix
-)
+# CLR generates a different array holder for each published timetable template.
+# Verify the complete historical contract, including its actual holder, before
+# detaching any helpers. Other components' generated types stay untouched.
+LEGACY_CONTRACTS = {
+    '<PrivateImplementationDetails>{5D556F69-DC85-4B81-9AF5-A51EA1373622}':
+        'd31bf82f15f3836786effc6a8b731e694a914aaa361559d943ea41d7082fabd0',
+    '<PrivateImplementationDetails>{BE4AFB5F-4324-4C80-B166-B67278E586E0}':
+        '4da920de5992b1f0750427d4fdf1c940c360783b7cdfaece9493d4934e17a5f2',
+    '<PrivateImplementationDetails>{49B3CFB3-F46E-4DA1-81CA-47F4660ECA74}':
+        '9fcb91a2b706a180758a075b6f77e3012818d047f977e1f89b4790a1d7d4285d',
+}
 TARGETS=(('TimetableDialog','CreateInstance',2),('TimetableDialog','OnOK',0),('TimetableDialog','OnCopyTimetable',0),
          ('TimetableDialog','OnCustomizeOK',1),('TimetableDialog','OnCustomizeCancel',0),
          ('LineData','TickVehicleSpawning',0),('LineData','TickRunningVehicles',0),('LineData','StopsUpdated',0),
@@ -480,14 +483,12 @@ def inspect_version(module):
             raise RuntimeError('Incomplete bus timetable component')
         return None
     if PREFIX+'Calendar' not in types:raise RuntimeError('Incomplete bus timetable runtime')
-    actual = _canonical(contracts(module,OWNED))
+    actual = _canonical(contracts(module, (*OWNED, *LEGACY_CONTRACTS)))
     if actual == _canonical(INSTALLED):
         version = 'current'
-    elif RELEASED_ARRAYS not in types and hashlib.sha256(actual.encode('ascii')).hexdigest() in FIRST_HOTFIX_CONTRACTS:
-        version = '0.3.4'
     else:
-        released = _canonical(contracts(module, (*OWNED, RELEASED_ARRAYS))) if RELEASED_ARRAYS in types else ''
-        if hashlib.sha256(released.encode('ascii')).hexdigest() != RELEASED_CONTRACT:
+        holders = [name for name in LEGACY_CONTRACTS if name in types]
+        if len(holders) != 1 or hashlib.sha256(actual.encode('ascii')).hexdigest() != LEGACY_CONTRACTS[holders[0]]:
             raise RuntimeError('Bus timetable native/runtime contract changed')
         version = '0.3.4'
     backup=_path_backup(module)
@@ -537,7 +538,7 @@ def _remove(module):
     if path_backup is not None:_clone_body(path_backup,_path_method(module))
     _restore_access(module)
     for t in list(_types(module).values()):
-        if str(t.FullName) in (*OWNED, RELEASED_ARRAYS):module.Types.Remove(t);continue
+        if str(t.FullName) in (*OWNED, *LEGACY_CONTRACTS):module.Types.Remove(t);continue
         for m in list(t.Methods):
             if str(m.Name).startswith('CIM2_Bus'):t.Methods.Remove(m)
 
@@ -597,7 +598,7 @@ def _native_view_unchecked(module):
             for member in list(t.Fields)+list(t.Methods):attributes.append((member,member.Attributes))
         _restore_access(module)
         for t in list(_types(module).values()):
-            if str(t.FullName) in (*OWNED, RELEASED_ARRAYS):
+            if str(t.FullName) in (*OWNED, *LEGACY_CONTRACTS):
                 removed_types.append((module.Types.IndexOf(t),t));module.Types.Remove(t)
                 continue
             for method in list(t.Methods):
