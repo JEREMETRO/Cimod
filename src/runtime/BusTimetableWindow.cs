@@ -567,8 +567,14 @@ namespace CIM2.Bus
             int buttonRows = 4 / columns;
             Vector2 insets = NativeTimetableControls.FooterInsets(removeConfirmation);
             UILabel body = removeConfirmation.m_textLabel;
+            const int bodyInset = 29;
+            const int bodyTop = 65;
+            const int bodyToButtons = 14;
+            const int buttonHeight = 24;
+            Vector3 bodyScale = body.transform.localScale;
+            body.transform.localScale = new Vector3(bodyScale.x * 1.2f, bodyScale.y * 1.2f, bodyScale.z);
             body.pivot = UIWidget.Pivot.TopLeft;
-            body.lineWidth = width - 32;
+            body.lineWidth = width - 2 * bodyInset;
             body.multiLine = true;
             string question = BusTimetableConfirmation.RemoveMessage();
             float scale = Mathf.Max(1f, Mathf.Abs(body.transform.localScale.x));
@@ -576,9 +582,12 @@ namespace CIM2.Bus
                 (body.lineWidth - 3) / scale, delegate(string line) { return body.font.CalculatePrintedSize(line, false).x; });
             NativeTimetableControls.SetText(body, text);
             int lines = text.Split('\n').Length;
-            int height = Mathf.CeilToInt(80 + 16 * lines + insets.y + (24 + FooterGap) * (buttonRows - 1));
+            float measuredHeight = body.font == null ? 0 : body.font.CalculatePrintedSize(text, false).y * scale;
+            float textHeight = Mathf.Max(measuredHeight, lines * scale * 1.2f);
+            int footerHeight = buttonHeight * buttonRows + FooterGap * (buttonRows - 1);
+            int height = Mathf.CeilToInt(bodyTop + textHeight + bodyToButtons + footerHeight + insets.y);
             NativeTimetableControls.ResizeDialog(removeConfirmation, removeConfirmation.m_titleLabel, width, height);
-            NativeTimetableControls.Move(body.transform, -width / 2f + 19, height / 2f - 51);
+            NativeTimetableControls.Move(body.transform, -width / 2f + bodyInset, height / 2f - bodyTop);
             foreach (Transform child in root)
             {
                 Button button = (Button)child.GetComponent(typeof(Button));
@@ -595,7 +604,7 @@ namespace CIM2.Bus
             for (int i = 0; i < choices.Length; i++)
             {
                 float x = -width / 2f + insets.x + buttonWidth / 2f + (i % columns) * (buttonWidth + FooterGap);
-                float y = -height / 2f + insets.y + 12 + (buttonRows - 1 - i / columns) * (24 + FooterGap);
+                float y = -height / 2f + insets.y + buttonHeight / 2f + (buttonRows - 1 - i / columns) * (buttonHeight + FooterGap);
                 Button button = NativeTimetableControls.Push(prefab, root, x, y, buttonWidth,
                     choices[i], gameObject, "OnBusRemoveChoice", i);
                 if ((i == 1 || i == 2) && !page.CanFill(removeIndex, i == 1 ? -1 : 1))

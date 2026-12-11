@@ -316,11 +316,19 @@ namespace CIM2.Bus
 
         internal static void ResizeDialog(FloatingWindow window, UILabel title, int width, int height)
         {
+            Vector3 original = window.m_background.transform.localScale;
+            float topShift = (height - original.y) / 2f;
+            float rightShift = (width - original.x) / 2f;
             Resize(window.m_background.transform, width, height);
             ResizeCollider((BoxCollider)window.collider, width, height);
-            Move(title.transform, title.transform.localPosition.x, height / 2f - 16);
+            Vector3 titlePosition = title.transform.localPosition;
+            Move(title.transform, titlePosition.x, titlePosition.y + topShift);
             Transform close = window.transform.Find("Close Button");
-            if (close != null) Move(close, width / 2f - 21, height / 2f - 19);
+            if (close != null)
+            {
+                Vector3 position = close.localPosition;
+                Move(close, position.x + rightShift, position.y + topShift);
+            }
         }
 
         internal static Vector2 LogicalViewport(Transform transform)
