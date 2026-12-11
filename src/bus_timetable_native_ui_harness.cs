@@ -36,6 +36,33 @@ internal static class BusTimetableNativeUiHarness
             "The footer must fill the window with equal dropdowns and consistent gaps.");
         CheckOvernightApplyMessages();
         CheckConfirmationLayout();
+        var viewport = new UnityEngine.Vector2(1920, 1080);
+        var editor = new UnityEngine.Vector2(790, 422);
+        var detail = new UnityEngine.Vector2(540, 480);
+        Check(BusTimetablePreview.PreviewPosition(new UnityEngine.Vector2(-100, 80), editor, detail, viewport).x
+            == -100 + (790 + 540) / 2 + 12, "Preview placement lost its editor anchor.");
+        Check(BusTimetablePreview.PreviewPosition(new UnityEngine.Vector2(360, 0), editor, detail, viewport).x < 0,
+            "Preview must use the left when the right cannot fit.");
+        var search = new BusTimetableBinding { LineName = "公交 线路 1", LineNumber = "5001 公交1",
+            CopySourceNumbers = new[] { "5003 公交2", "5102 无轨102", "5202 无轨202", "5201 无轨201" } };
+        string[] choices = { "周一至周四时刻表", "周五时刻表", "周六时刻表", "周日时刻表",
+            "公交 线路 2 - 103N", "无轨电车 线路 102", "无轨电车 线路 202", "无轨电车 线路 201 - 201P" };
+        foreach (string query in new[] { "103N", "5003", "公交2路", "无轨102", "202", "201P", "１０３ｎ" })
+            Check(BusTimetableSearchMenu.Filter(query, false, choices, search).Length == 1, "Line search failed: " + query);
+        Check(BusTimetableSearchMenu.Filter("5001", false, choices, search).Length == 4, "Current line search must offer its four day groups.");
+        Check(BusTimetableSearchMenu.Filter("客流", true, new[] { "均衡", "大客流", "+ 创建时刻表" }, search)[0] == 1,
+            "The default menu must use the same fuzzy line filter.");
+        Check(BusTimetableSearchMenu.VisibleDropdownRows(100, 0, 1080) == 16
+            && BusTimetableSearchMenu.VisibleDropdownRows(100, -183, 900) == 10
+            && BusTimetableSearchMenu.VisibleDropdownRows(3, -183, 900) == 3,
+            "Dropdowns should double their vertical capacity and fit below the original field.");
+        var closeDay = new DaySchedule(Direction.Down, 1, new[] { new ServicePeriod(360, 419, 20),
+            new ServicePeriod(420, 480, 20), new ServicePeriod(480, 500, 0) });
+        DaySchedule trimmed = Calendar.TrimUnusedEnds(closeDay, null);
+        Check(trimmed.Periods[0].EndMinute == 400 && trimmed.Periods[1].EndMinute == 480
+            && trimmed.Periods[2].EndMinute == 500
+            && Calendar.ExpandDay(closeDay).Length == Calendar.ExpandDay(trimmed).Length,
+            "Saving must close unused ends without dropping scheduled departures or changing stopped periods.");
         int minutes;
         Check(TimetableValue.TryRead("24:00", TimetableValue.End, out minutes) && minutes == 1440,
             "Midnight at the end of the operating day was lost.");

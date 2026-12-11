@@ -173,7 +173,7 @@ namespace CIM2.Bus
 
             public void Add(long interval)
             {
-                if (interval > 0 && interval <= StopThreshold)
+                if (interval > 0 && interval < StopThreshold)
                 {
                     TotalTicks += interval;
                     ++Count;
@@ -311,6 +311,8 @@ namespace CIM2.Bus
                 }
             }
             var editable = new List<ServicePeriod>();
+            var serviceEnds = new Dictionary<ServicePeriod, long>();
+            var terminalPeriods = new Dictionary<ServicePeriod, bool>();
             bool converted = false;
             foreach (ServicePeriod bucket in periods)
             {
@@ -354,15 +356,93 @@ namespace CIM2.Bus
                     int interval = first == last ? ServicePeriod.FirstOnly
                         : last - first < gap ? (endsService ? ServicePeriod.FirstAndLast : ServicePeriod.FirstOnly)
                         : headway;
-                    editable.Add(ServicePeriod.Exact(first, last, interval, largest.PreferSize, largest.TrainConfiguration));
                     if (endsService && interval < ServicePeriod.FirstAndLast && (last - first) % gap != 0)
-                        editable.Add(ServicePeriod.Exact(last, last, ServicePeriod.FirstOnly, largest.PreferSize, largest.TrainConfiguration));
+                    {
+                        // Keep the regular grid and the original final trip.
+                        // The last two departures form a short, editable period.
+                        long tail = last - (last - first) % gap;
+                        AddImportedPeriod(editable, serviceEnds, terminalPeriods,
+                            ServicePeriod.Exact(first, tail, interval, largest.PreferSize, largest.TrainConfiguration), block[1], true);
+                        AddImportedPeriod(editable, serviceEnds, terminalPeriods,
+                            ServicePeriod.Exact(tail, last, ServicePeriod.FirstAndLast, largest.PreferSize, largest.TrainConfiguration),
+                            block[1], true);
+                    }
+                    else
+                    {
+                        ServicePeriod period = ServicePeriod.Exact(first, last, interval, largest.PreferSize, largest.TrainConfiguration);
+                        AddImportedPeriod(editable, serviceEnds, terminalPeriods, period, block[1], endsService);
+                    }
                     start = end;
                 }
             }
             if (!converted) return day;
             editable.Sort(delegate(ServicePeriod first, ServicePeriod second) { return first.StartTicks.CompareTo(second.StartTicks); });
+            ServicePeriod nextPeriod = null;
+            long nextServiceEnd = -1;
+            for (int index = editable.Count - 1; index >= 0; --index)
+            {
+                ServicePeriod period = editable[index];
+                if (period.IntervalMinutes == 0) continue;
+                long serviceEnd;
+                bool imported = serviceEnds.TryGetValue(period, out serviceEnd);
+                if (imported && nextPeriod != null && nextServiceEnd == serviceEnd && !terminalPeriods.ContainsKey(period))
+                    editable[index] = SmoothHeadway(period, nextPeriod);
+                nextPeriod = editable[index];
+                nextServiceEnd = imported ? serviceEnd : -1;
+            }
             return new DaySchedule(day.Direction, day.OperatingDay, editable);
+        }
+
+        private static void AddImportedPeriod(List<ServicePeriod> periods, Dictionary<ServicePeriod, long> serviceEnds,
+            Dictionary<ServicePeriod, bool> terminal, ServicePeriod period, long serviceEnd, bool endsService)
+        {
+            periods.Add(period);
+            serviceEnds.Add(period, serviceEnd);
+            if (endsService) terminal.Add(period, true);
+        }
+
+        internal static ServicePeriod SmoothHeadway(ServicePeriod period, ServicePeriod next)
+        {
+            if (period.IntervalMinutes <= 0 || period.IntervalMinutes >= ServicePeriod.FirstAndLast
+                || next.IntervalMinutes == 0 || next.IntervalMinutes == ServicePeriod.FirstOnly
+                || period.EndTicks > next.StartTicks || next.StartTicks - period.EndTicks >= StopThreshold
+                || period.StartTicks >= period.EndTicks)
+                return period;
+
+            long minute = Calendar.TicksPerMinute;
+            long nominal = period.IntervalMinutes * minute;
+            long nextHeadway = next.IntervalMinutes == ServicePeriod.FirstAndLast
+                ? next.EndTicks - next.StartTicks : next.IntervalMinutes * minute;
+            if (nextHeadway <= 0) return period;
+
+            // The next period owns the shared boundary. Solve for the integer
+            // interval range that keeps the same number of departures before it.
+            long available = period.EndTicks - period.StartTicks;
+            if (period.EndTicks == next.StartTicks) --available;
+            long steps = available / nominal;
+            if (steps == 0) return period;
+            int lowest = (int)(available / ((steps + 1) * minute)) + 1;
+            int highest = (int)(available / (steps * minute));
+            int best = period.IntervalMinutes;
+            long bestError = SeamError(period.StartTicks, next.StartTicks, steps, nominal, nextHeadway);
+            for (int candidate = lowest; candidate <= highest; ++candidate)
+            {
+                long error = SeamError(period.StartTicks, next.StartTicks, steps, candidate * minute, nextHeadway);
+                if (error < bestError || error == bestError &&
+                    Math.Abs(candidate - period.IntervalMinutes) < Math.Abs(best - period.IntervalMinutes))
+                {
+                    best = candidate;
+                    bestError = error;
+                }
+            }
+            return best == period.IntervalMinutes ? period : ServicePeriod.Exact(
+                period.StartTicks, period.EndTicks, best, period.PreferSize, period.TrainConfiguration);
+        }
+
+        private static long SeamError(long start, long nextStart, long steps, long interval, long nextInterval)
+        {
+            long gap = nextStart - (start + steps * interval);
+            return Math.Abs(2 * gap - interval - nextInterval);
         }
 
         public static bool LegacyDayMatches(int operatingDay, IEnumerable<LegacyTimetable> baseline,
@@ -492,7 +572,7 @@ namespace CIM2.Bus
             while (start < source.Count)
             {
                 int end = start + 1;
-                while (end < source.Count && source[end].Ticks - source[end - 1].Ticks <= StopThreshold
+                while (end < source.Count && source[end].Ticks - source[end - 1].Ticks < StopThreshold
                     && source[end].Ticks / Calendar.TicksPerDay == source[start].Ticks / Calendar.TicksPerDay)
                     ++end;
 
@@ -555,7 +635,7 @@ namespace CIM2.Bus
             if (index >= 0)
                 return true;
             int next = ~index;
-            return next > 0 && next < rows.Length && rows[next] - rows[next - 1] <= StopThreshold;
+            return next > 0 && next < rows.Length && rows[next] - rows[next - 1] < StopThreshold;
         }
 
         private static void PreserveSourceEndpoints(List<LegacyDeparture> source, LegacyTimetable[] tables,
@@ -568,8 +648,8 @@ namespace CIM2.Bus
                 long[] rows = tables[departure.LegacyTableIndex].EffectiveRows;
                 int index = Array.BinarySearch(rows, departure.Ticks);
                 if (index > 0 && index + 1 < rows.Length &&
-                    rows[index] - rows[index - 1] <= StopThreshold &&
-                    rows[index + 1] - rows[index] <= StopThreshold)
+                    rows[index] - rows[index - 1] < StopThreshold &&
+                    rows[index + 1] - rows[index] < StopThreshold)
                     continue;
 
                 // Only scan the original sorted grid. Missing endpoints are
@@ -599,7 +679,7 @@ namespace CIM2.Bus
                 int start = 0;
                 for (int end = 1; end <= departures.Length; ++end)
                 {
-                    if (end < departures.Length && departures[end].Ticks - departures[end - 1].Ticks <= StopThreshold)
+                    if (end < departures.Length && departures[end].Ticks - departures[end - 1].Ticks < StopThreshold)
                         continue;
                     runs.Add(new OperatingBlock(day, departures, start, end));
                     start = end;

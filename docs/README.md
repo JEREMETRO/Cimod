@@ -6,3 +6,4 @@
 - [开发](DEVELOPMENT.md)、[架构](architecture.md)与[发布](RELEASING.md)
 - [地图恢复](map-recovery-ui.md)、[多人同步](multiplayer-sync-repair.md)与[模拟优化](simulation-optimization.md)
 - [参与开发](../CONTRIBUTING.md)、[报告安全问题](../SECURITY.md)与[第三方许可](../THIRD_PARTY_NOTICES.md)
+- [0.3.5 时刻表与旧版本升级验收](releases/0.3.5-acceptance.md)

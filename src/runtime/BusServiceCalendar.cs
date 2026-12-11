@@ -152,6 +152,12 @@ namespace CIM2.Bus
                 UpdateVehicleRows(HeadwaySourceRows, preferSize, trainConfiguration));
         }
 
+        internal ServicePeriod WithEndOfService(long end)
+        {
+            return new ServicePeriod(StartTicks, end, IntervalMinutes, PreferSize, TrainConfiguration,
+                ImportedRows, VehiclePattern, HeadwaySourceRows);
+        }
+
         internal ServicePeriod WithLargestVehiclePreference()
         {
             int size = PreferSize;
@@ -542,6 +548,21 @@ namespace CIM2.Bus
                     throw new TimetableConflict(TimetableConflict.SameDay);
             }
             return departures.ToArray();
+        }
+
+        internal static DaySchedule TrimUnusedEnds(DaySchedule day, DaySchedule next)
+        {
+            ServicePeriod[] periods = day.Periods;
+            var last = new long[periods.Length];
+            foreach (Departure departure in ExpandDay(day, next))
+                last[departure.PeriodIndex] = departure.Ticks;
+            for (int i = 0; i < periods.Length; ++i)
+            {
+                ServicePeriod period = periods[i];
+                if (period.IntervalMinutes != 0 && period.ImportedRows == null && last[i] < period.EndTicks)
+                    periods[i] = period.WithEndOfService(last[i]);
+            }
+            return new DaySchedule(day.Direction, day.OperatingDay, periods);
         }
 
         private struct ServiceWindow

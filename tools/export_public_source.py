@@ -19,6 +19,7 @@ PUBLIC_DOCS = frozenset({
     'docs/architecture.md', 'docs/map-recovery-ui.md',
     'docs/multiplayer-sync-repair.md', 'docs/simulation-optimization.md',
     'docs/releases/0.3.3-acceptance.md', 'docs/releases/0.3.4-acceptance.md',
+    'docs/releases/0.3.5-acceptance.md',
 })
 PUBLIC_TOOLS = frozenset({
     'build_arrival_runtime.py', 'build_bus_runtime.py', 'build_bus_signatures.py',

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text;
 using UnityEngine;
 using Object = UnityEngine.Object;
 
@@ -25,6 +26,7 @@ namespace CIM2.Bus
     public sealed class BusTimetableBinding
     {
         public string LineName;
+        public string LineNumber;
         public int SecondaryDepotIndex = -1;
         public bool DualDispatch;
         public bool LegacyMode;
@@ -35,6 +37,7 @@ namespace CIM2.Bus
         public OpenLegacyBusTimetable OpenLegacy;
         public IsBusTimetableCurrent IsCurrent;
         public string[] CopySourceNames;
+        public string[] CopySourceNumbers;
         public BusTimetableCopyFrom ReadCopySource;
         public BusTimetableReadDefaults ReadDefaults;
         public ConfirmDialog ConfirmPrefab;
@@ -85,9 +88,10 @@ namespace CIM2.Bus
             (EditorWidth - 2 * FooterMargin - 4 * FooterGap - CopyButtonWidth - 2 * ConfirmButtonWidth) / 2;
         private readonly List<Transform> header = new List<Transform>();
         private DropdownBox defaultSource;
-        private UILabel imbalance;
         private string selectedDefaultName;
-        private bool messageLayout;
+        private int editorHeight;
+        private int errorDirection;
+        private int validationGroup;
         private string templateNameText;
         private InputDialog templateNameDialog;
         private Button templateNameButton;
@@ -115,6 +119,9 @@ namespace CIM2.Bus
         private Button copyButton;
         private Button defaultButton;
         private DropdownBox copySource;
+        private BusTimetableSearchMenu searchMenu;
+        private BusTimetableSearchField defaultSearchField;
+        private BusTimetableSearchField copySearchField;
         private UILabel status;
         private int group;
         private bool updating;
@@ -181,7 +188,7 @@ namespace CIM2.Bus
             status = NativeTimetableControls.Label(prefab.m_titleLabel, transform, -385, -167, String.Empty);
             status.color = new Color(1f, 0.7f, 0.52f, 1f);
             status.lineWidth = 750;
-            status.multiLine = true;
+            status.multiLine = false;
             applyButton = NativeTimetableControls.Footer(window, "OK Button", "OnBusApply");
             defaultButton = NativeTimetableControls.Footer(window, "Default Button", "OnBusDefault");
             copyButton = NativeTimetableControls.Footer(window, "Copy Button", "OnBusCopy");
@@ -190,17 +197,12 @@ namespace CIM2.Bus
             NativeTimetableControls.Place(applyButton, footer[3], 0, ConfirmButtonWidth);
             NativeTimetableControls.Place(cancelButton, footer[4], 0, ConfirmButtonWidth);
             NativeTimetableControls.Place(copyButton, footer[1], 0, CopyButtonWidth);
-            imbalance = NativeTimetableControls.Label(prefab.m_titleLabel, transform, 0, 0, String.Empty);
-            imbalance.pivot = UIWidget.Pivot.Center;
-            imbalance.color = new Color(1f, 0.32f, 0.32f, 1f);
             defaultSource = NativeTimetableControls.Preference(prefab, transform, footer[0], 0);
-            defaultSource.m_target = gameObject;
-            defaultSource.m_action = "OnBusDefaultSelected";
-            var templateMenu = (BusTimetableDefaultMenu)defaultSource.gameObject.AddComponent(typeof(BusTimetableDefaultMenu));
-            templateMenu.Owner = this;
-            templateMenu.Dropdown = defaultSource;
+            defaultSource.m_target = null;
             NativeTimetableControls.CompactDropdown(defaultSource, FooterDropdownWidth);
+            BindMenuArrow(defaultSource, "OnBusDefaultMenu");
             RefreshTemplateChoices(null);
+            defaultSearchField = BusTimetableSearchField.Attach(defaultSource, this, true);
             if (binding.EditingTemplate)
             {
                 templateNameButton = NativeTimetableControls.Push(prefab, transform, -320, 167, 130,
@@ -213,10 +215,12 @@ namespace CIM2.Bus
             NativeTimetableControls.Move(copySource.transform, footer[2], 0);
             copySource.m_target = null;
             copySource.m_listObject = null;
-            copySource.m_options = binding.CopySourceNames ?? new string[0];
+            copySource.m_options = CopyLabels(binding);
+            BindMenuArrow(copySource, "OnBusCopyMenu");
             copySource.gameObject.SetActive(true);
             if (copySource.m_options.Length == 0) copySource.m_label.text = "没有可复制的线路";
             else copySource.SetValue(0);
+            copySearchField = BusTimetableSearchField.Attach(copySource, this, false);
 
             LoadPage(true);
             NativeTimetableControls.PrioritizeDialogHits(transform);
@@ -238,6 +242,11 @@ namespace CIM2.Bus
             direction.CountX = direction.Count.transform.localPosition.x;
             direction.Count.lineWidth = dual ? 120 : 240;
             direction.Count.multiLine = false;
+            direction.Warning = NativeTimetableControls.Label(prefab.m_titleLabel, transform, x - 32, 0, String.Empty);
+            direction.Warning.pivot = UIWidget.Pivot.Center;
+            direction.Warning.lineWidth = dual ? 168 : 420;
+            direction.Warning.multiLine = false;
+            direction.Warning.color = new Color(1f, 0.32f, 0.32f, 1f);
             direction.Scroll = NativeTimetableControls.PreviewScroll(prefab, window, x, 0,
                 (dual ? 380 : 770), VisiblePeriodRows * PeriodHeight, Calendar.MaxPeriods * PeriodHeight);
             // Interactive editor rows already forward wheel events. Restrict the
@@ -308,8 +317,7 @@ namespace CIM2.Bus
         private void Update()
         {
             if (!closing && binding != null && binding.IsCurrent != null && !binding.IsCurrent()) Close();
-            if (closing || !initialized || preview != null) return;
-            if (messageLayout != !String.IsNullOrEmpty(status.text)) LayoutPeriods();
+            if (closing || !initialized) return;
             for (int i = 0; i < directions.Length; i++)
                 if (directions[i] != null) directions[i].RefreshVisible(pages[i, group]);
         }
@@ -345,6 +353,7 @@ namespace CIM2.Bus
             closing = true;
             OnDisable();
             ClosePreview();
+            CloseCopyMenu();
             CloseTrain();
             if (templateEditor != null) templateEditor.Close();
             if (legacyConfirmation != null) Object.Destroy(legacyConfirmation.gameObject);
@@ -363,6 +372,7 @@ namespace CIM2.Bus
             if (closing) return;
             closing = true;
             ClosePreview();
+            CloseCopyMenu();
             CloseTrain();
             if (templateNameDialog != null) Object.Destroy(templateNameDialog.gameObject);
             foreach (DirectionControls controls in directions)
@@ -408,9 +418,7 @@ namespace CIM2.Bus
             int visible = pages[0, group].Rows.Length;
             if (binding.DualDispatch) visible = Math.Max(visible, pages[1, group].Rows.Length);
             visible = VisibleEditorRows(visible);
-            bool warningRow = binding.DualDispatch && !String.IsNullOrEmpty(imbalance.text);
-            messageLayout = !String.IsNullOrEmpty(status.text);
-            int height = 142 + visible * PeriodHeight + (warningRow ? 24 : 0) + (messageLayout ? 36 : 0);
+            int height = editorHeight = 142 + visible * PeriodHeight;
             int shift = (height - 418) / 2;
             NativeTimetableControls.ResizeFrame(window, EditorWidth, height);
             foreach (Transform control in header)
@@ -426,13 +434,12 @@ namespace CIM2.Bus
                     height / 2f - 86);
                 NativeTimetableControls.Move(controls.Scroll.m_scrollArea.transform, 0,
                     -(VisiblePeriodRows - 1) * PeriodHeight / 2f);
-                float countX = warningRow && i == 1 ? 278 : controls.CountX;
-                NativeTimetableControls.Move(controls.Count.transform, countX, toolsY);
+                NativeTimetableControls.Move(controls.Count.transform, controls.CountX, toolsY);
+                NativeTimetableControls.Move(controls.Warning.transform, controls.Warning.transform.localPosition.x, toolsY);
                 foreach (Button button in controls.Actions)
-                    NativeTimetableControls.Move(button.transform, button.transform.localPosition.x, toolsY - (warningRow ? 24 : 0));
+                    NativeTimetableControls.Move(button.transform, button.transform.localPosition.x, toolsY);
             }
-            NativeTimetableControls.Move(status.transform, -385, toolsY - (warningRow ? 44 : 20));
-            NativeTimetableControls.Move(imbalance.transform, 0, toolsY);
+            NativeTimetableControls.Move(status.transform, -385, toolsY - 19);
             NativeTimetableControls.MoveFooter(window, footerY);
             NativeTimetableControls.Move(defaultSource.transform, defaultSource.transform.localPosition.x, footerY);
             RefreshPeriodActions();
@@ -498,25 +505,39 @@ namespace CIM2.Bus
                 directions[i].Count.text = (binding.DualDispatch ? String.Empty : "班次　") +
                     (legacyMode ? "—" : GroupCountText(pages, (Direction)i, group));
             }
-            imbalance.text = legacyMode ? String.Empty : GroupConflict();
-            if (!legacyMode && binding.DualDispatch && imbalance.text.Length == 0 && GroupHasImbalance(pages, group))
-                imbalance.text = "双向班次未配平！";
+            string downConflict = legacyMode ? String.Empty : GroupConflict(Direction.Down);
+            string upConflict = legacyMode || !binding.DualDispatch ? String.Empty : GroupConflict(Direction.Up);
+            bool imbalanced = !legacyMode && binding.DualDispatch
+                && downConflict.Length == 0 && upConflict.Length == 0 && GroupHasImbalance(pages, group);
+            for (int index = 0; index < directions.Length; index++)
+            {
+                if (directions[index] == null) continue;
+                string conflict = index == 0 ? downConflict : upConflict;
+                directions[index].Warning.text = conflict.Length != 0 ? conflict : imbalanced ? "双向班次未配平！" : String.Empty;
+            }
         }
 
-        private string GroupConflict()
+        private string GroupConflict(Direction direction)
         {
             for (int day = 0; day < Calendar.DaysPerWeek; day++)
             {
                 if (DayGroups[day] != group) continue;
-                for (int index = 0; index < directions.Length; index++)
-                {
-                    if (directions[index] == null) continue;
-                    try { ValidatePreviewDay((Direction)index, day, ReadDay(pages, (Direction)index, day)); }
-                    catch (TimetableConflict conflict) { return conflict.Message; }
-                    catch (ArgumentException) { }
-                }
+                try { ValidatePreviewDay(direction, day, ReadDay(pages, direction, day)); }
+                catch (ArgumentException error) { return ShortWarning(error); }
             }
             return String.Empty;
+        }
+
+        internal static string ShortWarning(ArgumentException error)
+        {
+            if (error.Message == TimetableConflict.PreviousDay) return "与前日时段重叠！";
+            if (error.Message == TimetableConflict.FollowingDay) return "与次日时段重叠！";
+            if (error.Message == TimetableConflict.SameDay) return "当日时段重叠！";
+            if (error.Message.Contains("06:00")) return "跨日不得超过 06:00";
+            if (error.Message.Contains("班距")) return "班距无效";
+            if (error.Message.Contains("开始时间")) return "开始时间无效";
+            if (error.Message.Contains("结束时间")) return "结束时间无效";
+            return "请检查时段设置";
         }
 
         internal void SelectPeriod(int direction, int index)
@@ -660,7 +681,7 @@ namespace CIM2.Bus
             copySource.gameObject.SetActive(!binding.EditingTemplate);
             previewButton.gameObject.SetActive(editable);
             NativeTimetableControls.Enable(defaultSource, editable);
-            bool canCopy = editable && binding.ReadCopySource != null && copySource.m_options.Length > 0;
+            bool canCopy = editable && copySource.m_options.Length > 0;
             NativeTimetableControls.Enable(copyButton, canCopy, false);
             NativeTimetableControls.Enable(copySource, canCopy);
             NativeTimetableControls.Enable(applyButton, binding.Apply != null, false);
@@ -862,6 +883,7 @@ namespace CIM2.Bus
             try
             {
                 int day = GroupDays[group];
+                errorDirection = 0;
                 DaySchedule down = ReadDay(pages, Direction.Down, day);
                 ValidatePreviewDay(Direction.Down, day, down);
                 int next = Calendar.NextDay(day);
@@ -871,6 +893,7 @@ namespace CIM2.Bus
                 status.text = String.Empty;
                 if (binding.DualDispatch)
                 {
+                    errorDirection = 1;
                     DaySchedule up = ReadDay(pages, Direction.Up, day);
                     ValidatePreviewDay(Direction.Up, day, up);
                     DaySchedule nextUp = ReadDay(pages, Direction.Up, next);
@@ -883,7 +906,7 @@ namespace CIM2.Bus
                 string title = BusTimetablePreview.BuildTitle(displayName, label);
                 if (preview == null)
                 {
-                    preview = BusTimetablePreview.Open(prefab, transform, title, downDepartures, upDepartures);
+                    preview = BusTimetablePreview.Open(prefab, transform, title, EditorWidth, editorHeight, downDepartures, upDepartures);
                     preview.Editor = this;
                     Transform cover = transform.Find("Cover");
                     if (cover != null && cover.gameObject.activeSelf)
@@ -892,19 +915,17 @@ namespace CIM2.Bus
                         previewEditorCover.SetActive(false);
                     }
                 }
-                else preview.ShowSchedule(title, downDepartures, upDepartures);
+                else
+                {
+                    preview.ShowSchedule(title, downDepartures, upDepartures);
+                    preview.PlaceBesideEditor(EditorWidth, editorHeight);
+                }
                 if (open) preview.Focus();
-            }
-            catch (TimetableConflict error)
-            {
-                imbalance.text = error.Message;
-                if (preview != null) preview.ShowError(error.Message);
-                LayoutPeriods();
             }
             catch (ArgumentException error)
             {
-                status.text = error.Message;
-                if (preview != null) preview.ShowError(error.Message);
+                directions[errorDirection].Warning.text = ShortWarning(error);
+                if (preview != null) preview.ShowError(ShortWarning(error));
             }
         }
 
@@ -961,9 +982,12 @@ namespace CIM2.Bus
             var up = new DaySchedule[7];
             for (int operatingDay = 0; operatingDay < 7; operatingDay++)
             {
+                validationGroup = DayGroups[operatingDay];
+                errorDirection = 0;
                 down[operatingDay] = useLegacy
                     ? new DaySchedule(Direction.Down, operatingDay, DayPeriods(binding.Down, operatingDay))
                     : ReadDay(table, Direction.Down, operatingDay);
+                errorDirection = binding.DualDispatch ? 1 : 0;
                 up[operatingDay] = binding.EditingTemplate && !binding.DualDispatch
                     ? new DaySchedule(Direction.Up, operatingDay, new ServicePeriod[0])
                     : useLegacy || !binding.DualDispatch
@@ -972,12 +996,17 @@ namespace CIM2.Bus
             }
             if (!useLegacy && validate)
             {
-                Calendar.ValidateServiceWeek(down);
-                if (binding.DualDispatch) Calendar.ValidateServiceWeek(up);
                 for (int day = 0; day < down.Length; day++)
                 {
+                    validationGroup = DayGroups[day];
                     int next = Calendar.NextDay(day);
-                    if (!binding.DualDispatch) { Calendar.ExpandDay(down[day], down[next]); continue; }
+                    errorDirection = 0;
+                    Calendar.ValidateServiceDayChange(down[day], down[next]);
+                    Calendar.ExpandDay(down[day], down[next]);
+                    if (!binding.DualDispatch) continue;
+                    errorDirection = 1;
+                    Calendar.ValidateServiceDayChange(up[day], up[next]);
+                    Calendar.ExpandDay(up[day], up[next]);
                     string balance = BalanceMessage(day, down[day], up[day], down[next], up[next]);
                     if (balance.Length != 0) throw new ArgumentException(balance);
                 }
@@ -991,19 +1020,38 @@ namespace CIM2.Bus
             if (templateNameDialog != null) return;
             if (trainPopup != null) return;
             CapturePage();
+            validationGroup = group;
+            errorDirection = 0;
             try
             {
-                string error = binding.Apply(MakeDraft(pages, legacyMode));
+                BusTimetableDraft draft = MakeDraft(pages, legacyMode);
+                if (!legacyMode) draft = TrimForSave(draft);
+                string error = binding.Apply(draft);
                 if (String.IsNullOrEmpty(error)) Close();
                 else status.text = error;
             }
-            catch (TimetableConflict error)
+            catch (ArgumentException error)
             {
-                status.text = String.Empty;
-                imbalance.text = error.Message;
-                LayoutPeriods();
+                if (validationGroup != group) OnBusGroup(validationGroup);
+                RefreshCounts();
+                if (directions[errorDirection].Warning.text.Length == 0)
+                    directions[errorDirection].Warning.text = ShortWarning(error);
             }
-            catch (ArgumentException error) { status.text = error.Message; }
+        }
+
+        private static BusTimetableDraft TrimForSave(BusTimetableDraft draft)
+        {
+            var down = new DaySchedule[Calendar.DaysPerWeek];
+            var up = new DaySchedule[Calendar.DaysPerWeek];
+            for (int day = 0; day < down.Length; day++)
+            {
+                int next = Calendar.NextDay(day);
+                down[day] = Calendar.TrimUnusedEnds(draft.GetDay(Direction.Down, day), draft.GetDay(Direction.Down, next));
+                up[day] = draft.DualDispatch
+                    ? Calendar.TrimUnusedEnds(draft.GetDay(Direction.Up, day), draft.GetDay(Direction.Up, next))
+                    : draft.GetDay(Direction.Up, day);
+            }
+            return new BusTimetableDraft(draft.DualDispatch, false, draft.SecondaryDepotIndex, down, up);
         }
 
         internal static int DefaultSelectionIndex(string[] names, string selectedName)
@@ -1201,14 +1249,109 @@ namespace CIM2.Bus
 
         private void OnBusCopy()
         {
-            if (legacyMode || binding.ReadCopySource == null || copySource.m_options.Length == 0) return;
+            if (legacyMode || copySource.m_options.Length == 0) return;
             try
             {
-                BusTimetableCopySource source = binding.ReadCopySource(copySource.m_selected);
+                int selected = copySource.m_selected;
+                if (selected < GroupDays.Length)
+                {
+                    CapturePage();
+                    pages = CopyOwnGroup(pages, selected, group);
+                    status.text = String.Empty;
+                    LoadPage(true);
+                    return;
+                }
+                BusTimetableCopySource source = binding.ReadCopySource(selected - GroupDays.Length);
                 if (source == null) throw new ArgumentException("来源线路的班表已不可用。");
                 ReplaceDraft(source, true);
             }
             catch (ArgumentException error) { status.text = error.Message; }
+        }
+
+        private void OnBusCopyMenu()
+        {
+            OpenSearchMenu(copySource, false);
+        }
+
+        private void OnBusDefaultMenu()
+        {
+            OpenSearchMenu(defaultSource, true);
+        }
+
+        private void BindMenuArrow(DropdownBox dropdown, string action)
+        {
+            var arrow = (Button)dropdown.transform.Find("Down Button").GetComponent(typeof(Button));
+            arrow.m_target = gameObject;
+            arrow.m_event = action;
+            arrow.m_object = null;
+            arrow.m_parameter = String.Empty;
+        }
+
+        private void OpenSearchMenu(DropdownBox source, bool defaults)
+        {
+            bool same = searchMenu != null && searchMenu.Defaults == defaults;
+            CloseCopyMenu();
+            if (same || legacyMode || source.m_options.Length == 0) return;
+            var field = defaults ? defaultSearchField : copySearchField;
+            searchMenu = BusTimetableSearchMenu.Open(prefab, transform, field, binding, source.m_options, this, defaults);
+            field.FocusSearch();
+        }
+
+        internal void PressSearchField(bool defaults)
+        {
+            if (searchMenu != null && searchMenu.Defaults == defaults) return;
+            OpenSearchMenu(defaults ? defaultSource : copySource, defaults);
+        }
+
+        internal void UpdateSearchField(BusTimetableSearchField field, string text)
+        {
+            if (searchMenu != null && searchMenu.Owns(field)) searchMenu.SetFilter(text);
+        }
+
+        internal void ChooseSearchOption(int index, bool defaults, bool edit)
+        {
+            CloseCopyMenu();
+            if (!defaults) { copySource.SetValue(index); return; }
+            if (edit) { EditDefaultTemplate(index); return; }
+            defaultSource.SetValue(index);
+            OnBusDefaultSelected(null);
+        }
+
+        private void CloseCopyMenu()
+        {
+            if (searchMenu == null) return;
+            searchMenu.Close();
+            searchMenu = null;
+        }
+
+        internal void SearchMenuClosed(BusTimetableSearchMenu closed)
+        {
+            if (searchMenu == closed) searchMenu = null;
+        }
+
+        private static string[] CopyLabels(BusTimetableBinding source)
+        {
+            if (source.EditingTemplate && source.CopySourceNames == null) return new string[0];
+            string[] lines = source.CopySourceNames ?? new string[0];
+            var labels = new string[GroupDays.Length + lines.Length];
+            for (int i = 0; i < GroupDays.Length; i++) labels[i] = GroupNames[i] + "时刻表";
+            Array.Copy(lines, 0, labels, GroupDays.Length, lines.Length);
+            return labels;
+        }
+
+        private static TimetablePage[,] CopyOwnGroup(TimetablePage[,] table, int source, int target)
+        {
+            if (source == target) return table;
+            var updated = (TimetablePage[,])table.Clone();
+            for (int direction = 0; direction < 2; direction++)
+            {
+                var copy = new ServicePeriod[Calendar.DaysPerWeek][];
+                for (int day = 0; day < copy.Length; day++)
+                    if (DayGroups[day] == target) copy[day] = table[direction, source].Read(
+                        (Direction)direction, GroupDays[source]).Periods;
+                updated[direction, target] = new TimetablePage(copy, target);
+            }
+            return updated;
         }
 
         private void ReplaceDraft(BusTimetableCopySource source, bool copied)
@@ -1223,7 +1366,7 @@ namespace CIM2.Bus
                 updated[1, group] = imported[1, group];
                 imported = updated;
             }
-            MakeDraft(imported, false);
+            if (!copied) MakeDraft(imported, false);
             pages = imported;
             status.text = String.Empty;
             LoadPage(true);
@@ -1235,6 +1378,7 @@ namespace CIM2.Bus
             internal GameObject Root;
 
             internal UILabel Count;
+            internal UILabel Warning;
             internal float CountX;
             internal ScrollBar Scroll;
             private int lastVisibleFirst = -1;
@@ -1916,52 +2060,312 @@ namespace CIM2.Bus
         private void OnSubmit() { Deselect(); }
     }
 
-    public sealed class BusTimetableDefaultMenu : MonoBehaviour
+    public sealed class BusTimetableSearchField : MonoBehaviour
     {
-        internal BusTimetableWindow Owner;
-        internal DropdownBox Dropdown;
-        private DialogWindow observed;
+        private BusTimetableWindow owner;
+        private DropdownBox dropdown;
+        private UIInput input;
+        private bool defaults;
 
-        private void LateUpdate()
+        internal static BusTimetableSearchField Attach(DropdownBox dropdown, BusTimetableWindow owner, bool defaults)
         {
-            DialogWindow list = Dropdown == null ? null : Dropdown.m_listObject;
-            if (list == null) { observed = null; return; }
-            var grid = (ControlGrid)list.GetComponentInChildren(typeof(ControlGrid));
-            if (grid == null || grid.m_controls == null) return;
-            int count = Math.Min(grid.m_controls.Length, Dropdown.m_options.Length);
-            int createIndex = Dropdown.m_options.Length - 1;
-            if (list != observed)
+            var relay = (BusTimetableDropdownPress)dropdown.GetComponent(typeof(BusTimetableDropdownPress));
+            if (relay != null) Object.Destroy(relay);
+            var field = (BusTimetableSearchField)dropdown.gameObject.AddComponent(typeof(BusTimetableSearchField));
+            field.owner = owner;
+            field.dropdown = dropdown;
+            field.defaults = defaults;
+            field.input = (UIInput)dropdown.gameObject.AddComponent(typeof(UIInput));
+            field.input.label = NativeTimetableControls.Label(dropdown.m_label, dropdown.transform,
+                -BusTimetableWindow.FooterDropdownWidth / 2f + 8, dropdown.m_label.transform.localPosition.y, String.Empty);
+            field.input.label.lineWidth = BusTimetableWindow.FooterDropdownWidth - 30;
+            field.input.label.multiLine = false;
+            field.input.label.gameObject.SetActive(false);
+            field.input.activeColor = Color.white;
+            field.input.maxChars = 48;
+            field.input.receiver = dropdown.gameObject;
+            field.input.changeAction = "OnBusSearch";
+            field.input.enabled = false;
+            return field;
+        }
+
+        internal void FocusSearch()
+        {
+            dropdown.m_label.gameObject.SetActive(false);
+            input.label.gameObject.SetActive(true);
+            input.enabled = true;
+            input.text = String.Empty;
+            input.selected = true;
+        }
+
+        internal void FinishSearch()
+        {
+            if (input.selected) input.selected = false;
+            input.enabled = false;
+            input.label.gameObject.SetActive(false);
+            dropdown.m_label.gameObject.SetActive(true);
+        }
+
+        private void OnPress(bool pressed)
+        {
+            if (pressed) owner.PressSearchField(defaults);
+        }
+
+        private void OnBusSearch()
+        {
+            if (input.enabled) owner.UpdateSearchField(this, input.text);
+        }
+    }
+
+    public sealed class BusTimetableSearchMenu : MonoBehaviour
+    {
+        private const int MaxVisibleRows = 16;
+        private const int RowHeight = 24;
+        private BusTimetableWindow owner;
+        private BusTimetableBinding binding;
+        private string[] labels;
+        private int[] matches;
+        private Button[] rows;
+        private CreateRowStyle[] styles;
+        private UILabel empty;
+        private BusTimetableSearchField field;
+        private ScrollBar scroll;
+        private Transform extent;
+        private int openedFrame;
+        private int first = -1;
+        internal bool Defaults;
+
+        internal static BusTimetableSearchMenu Open(TimetableDialog prefab, Transform editor, BusTimetableSearchField field,
+            BusTimetableBinding binding, string[] options, BusTimetableWindow owner, bool defaults)
+        {
+            var panel = (TimetableDialog)((FloatingWindow)prefab).CreateInstance(editor.parent, editor.localPosition, false);
+            var menu = (BusTimetableSearchMenu)panel.gameObject.AddComponent(typeof(BusTimetableSearchMenu));
+            menu.owner = owner;
+            menu.binding = binding;
+            menu.labels = options;
+            menu.field = field;
+            menu.Defaults = defaults;
+            menu.openedFrame = Time.frameCount;
+            var viewport = NativeTimetableControls.LogicalViewport(editor);
+            Vector3 origin = editor.parent.InverseTransformPoint(field.transform.position);
+            int width = BusTimetableWindow.FooterDropdownWidth;
+            int count = VisibleDropdownRows(options.Length, origin.y, viewport.y);
+            int height = 4 + count * RowHeight;
+            NativeTimetableControls.Frame(panel, width, height, String.Empty, "OnBusCloseSearch", false);
+            panel.m_titleLabel.gameObject.SetActive(false);
+            panel.transform.Find("Close Button").gameObject.SetActive(false);
+            Transform cover = panel.transform.Find("Cover");
+            if (cover != null) cover.gameObject.SetActive(false);
+            NativeTimetableControls.Move(panel.transform, origin.x, origin.y - 13 - height / 2f);
+
+            menu.empty = NativeTimetableControls.Label(prefab.m_titleLabel, menu.transform,
+                -width / 2 + 8, height / 2 - 13, "没有匹配的时刻表");
+            menu.rows = new Button[count];
+            menu.styles = new CreateRowStyle[count];
+            menu.scroll = NativeTimetableControls.PreviewScroll(prefab, panel, 0, 0,
+                width - 4, count * RowHeight, count * RowHeight);
+            menu.extent = menu.scroll.m_scrollArea.transform.Find("Timetable Content Extent");
+            var hit = (BoxCollider)menu.scroll.m_scrollArea.collider;
+            hit.size = new Vector3(12, hit.size.y, hit.size.z);
+            hit.center = new Vector3((width - 16) / 2f, 0, hit.center.z);
+            for (int i = 0; i < count; i++)
             {
-                observed = list;
-                for (int index = 0; index < count; index++)
-                {
-                    GameObject row = grid.m_controls[index];
-                    var tooltip = (Tooltip)row.GetComponent(typeof(Tooltip));
-                    if (tooltip == null) tooltip = (Tooltip)row.AddComponent(typeof(Tooltip));
-                    bool create = index == createIndex;
-                    tooltip.m_tooltipText = create ? "创建默认时刻表" :
-                        "左键单击应用该默认时刻表\n右键单击编辑该默认时刻表";
-                    if (create) StyleCreateRow(row);
-                }
+                Button row = NativeTimetableControls.Push(prefab, menu.transform, -6,
+                    height / 2f - 2 - RowHeight / 2f - i * RowHeight,
+                    width - 16, String.Empty, menu.gameObject, "OnBusChoose", i);
+                menu.rows[i] = row;
+                var wheel = (BusTimetablePreviewScroll)row.gameObject.AddComponent(typeof(BusTimetablePreviewScroll));
+                wheel.Scroll = menu.scroll;
             }
-            if (!Input.GetMouseButtonDown(1) || Owner == null) return;
-            for (int index = 0; index < count; index++)
+            panel.BringToFront(false);
+            NativeTimetableControls.PrioritizeDialogHits(panel.transform);
+            menu.SetFilter(String.Empty);
+            return menu;
+        }
+
+        internal static int VisibleDropdownRows(int options, float fieldY, float viewHeight)
+        {
+            int availableRows = (int)((fieldY + viewHeight / 2 - 22) / RowHeight);
+            return Math.Max(1, Math.Min(MaxVisibleRows, Math.Min(options, availableRows)));
+        }
+
+        internal bool Owns(BusTimetableSearchField source) { return source == field; }
+
+        internal static int[] Filter(string query, bool defaults, string[] labels, BusTimetableBinding binding)
+        {
+            string[] words = (query ?? String.Empty).Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+            var matches = new List<int>();
+            bool own = !defaults && IsExactLine(query, binding.LineName, binding.LineNumber);
+            int ownCount = defaults ? 0 : Math.Min(4, labels.Length);
+            for (int i = 0; i < labels.Length; i++)
             {
-                GameObject row = grid.m_controls[index];
-                if (index == createIndex) return;
-                if (row != UICamera.hoveredObject || !row.activeInHierarchy || row.collider == null || !row.collider.enabled) continue;
-                UICamera ui = UICamera.FindCameraForLayer(row.layer);
-                Camera camera = ui == null ? null : ui.cachedCamera;
-                RaycastHit hit;
-                if (camera == null || !row.collider.Raycast(camera.ScreenPointToRay(Input.mousePosition),
-                    out hit, camera.farClipPlane - camera.nearClipPlane)) return;
-                Object.Destroy(list.gameObject);
-                Dropdown.m_listObject = null;
-                Owner.EditDefaultTemplate(index);
-                return;
+                if (own)
+                {
+                    if (i < ownCount) matches.Add(i);
+                    continue;
+                }
+                string name = labels[i], number = null;
+                if (!defaults && i < ownCount)
+                {
+                    number = binding.LineNumber;
+                    name += " " + binding.LineName;
+                }
+                else if (!defaults && binding.CopySourceNumbers != null && i - ownCount < binding.CopySourceNumbers.Length)
+                    number = binding.CopySourceNumbers[i - ownCount];
+                string key = SearchKey(name) + " " + SearchKey(number);
+                bool matched = true;
+                foreach (string word in words)
+                    if (!key.Contains(SearchKey(word))) { matched = false; break; }
+                if (matched) matches.Add(i);
+            }
+            return matches.ToArray();
+        }
+
+        private static bool IsExactLine(string word, string name, string number)
+        {
+            string key = SearchKey(word);
+            if (key.Length == 0) return false;
+            if (key == SearchKey(name)) return true;
+            foreach (string alias in (number ?? String.Empty).Split(' '))
+                if (key == SearchKey(alias)) return true;
+            return false;
+        }
+
+        private static string SearchKey(string text)
+        {
+            var key = new StringBuilder();
+            string value = (text ?? String.Empty).Normalize(NormalizationForm.FormKC).ToUpperInvariant()
+                .Replace("无轨电车", "无轨").Replace("無軌電車", "无轨").Replace("线路", "").Replace("線路", "").Replace("路", "");
+            foreach (char c in value)
+                if (Char.IsLetterOrDigit(c)) key.Append(c);
+            return key.ToString();
+        }
+
+        internal void SetFilter(string query)
+        {
+            matches = Filter(query, Defaults, labels, binding);
+            int height = rows.Length * RowHeight;
+            NativeTimetableControls.ResizeScrollContent(scroll, height, Math.Max(height, matches.Length * RowHeight), true);
+            scroll.gameObject.SetActive(matches.Length > rows.Length);
+            scroll.m_scrollArea.collider.enabled = matches.Length > rows.Length;
+            first = -1;
+            RefreshRows();
+        }
+
+        private void RefreshRows()
+        {
+            int extra = Math.Max(0, matches.Length - rows.Length);
+            int start = Math.Max(0, Math.Min(extra, (int)(extent.localPosition.y / RowHeight + extra / 2f + 0.01f)));
+            if (start == first) return;
+            first = start;
+            empty.gameObject.SetActive(matches.Length == 0);
+            for (int rowIndex = 0; rowIndex < rows.Length; rowIndex++)
+            {
+                Button row = rows[rowIndex];
+                bool visible = start + rowIndex < matches.Length;
+                row.gameObject.SetActive(visible);
+                if (!visible) continue;
+                int index = matches[start + rowIndex];
+                NativeTimetableControls.SetText((UILabel)row.GetComponentInChildren(typeof(UILabel)), labels[index]);
+                CreateRowStyle create = styles[rowIndex];
+                bool isCreate = Defaults && index == labels.Length - 1;
+                if (isCreate && create == null)
+                {
+                    create = styles[rowIndex] = new CreateRowStyle(row);
+                }
+                if (create != null)
+                {
+                    create.Restore(row);
+                    if (isCreate) StyleCreateRow(row.gameObject);
+                }
+                if (Defaults)
+                {
+                    var tooltip = (Tooltip)row.GetComponent(typeof(Tooltip));
+                    if (tooltip == null) tooltip = (Tooltip)row.gameObject.AddComponent(typeof(Tooltip));
+                    tooltip.m_tooltipText = isCreate ? "创建默认时刻表" :
+                        "左键单击应用该默认时刻表\n右键单击编辑该默认时刻表";
+                }
             }
         }
 
+        private void Update()
+        {
+            RefreshRows();
+            if (Time.frameCount <= openedFrame || !Input.GetMouseButtonDown(0) && !Input.GetMouseButtonDown(1)) return;
+            GameObject hovered = UICamera.hoveredObject;
+            if (hovered == null || hovered.transform != transform && !hovered.transform.IsChildOf(transform))
+            {
+                if (hovered != null && (hovered == field.gameObject || hovered.transform.IsChildOf(field.transform))) return;
+                Close();
+                return;
+            }
+            if (!Defaults || !Input.GetMouseButtonDown(1)) return;
+            for (int i = 0; i < rows.Length && first + i < matches.Length; i++)
+                if (hovered == rows[i].gameObject && matches[first + i] != labels.Length - 1)
+                {
+                    owner.ChooseSearchOption(matches[first + i], Defaults, true);
+                    return;
+                }
+        }
+
+        private void OnBusChoose(object row)
+        {
+            int index = first + (int)row;
+            if (index < matches.Length) owner.ChooseSearchOption(matches[index], Defaults, false);
+        }
+
+        private void OnBusCloseSearch() { Close(); }
+
+        internal void Close()
+        {
+            if (!gameObject.activeSelf) return;
+            if (field != null) field.FinishSearch();
+            if (owner != null) owner.SearchMenuClosed(this);
+            gameObject.SetActive(false);
+            Object.Destroy(gameObject);
+        }
+
+        private sealed class CreateRowStyle
+        {
+            private readonly UIFont font;
+            private readonly Color color;
+            private readonly UIAtlas atlas;
+            private readonly string regular, hover, pressed;
+            private readonly Vector3 scale, position;
+            private readonly UIWidget.Pivot pivot;
+            private readonly int width;
+
+            internal CreateRowStyle(Button row)
+            {
+                var label = (UILabel)row.GetComponentInChildren(typeof(UILabel));
+                font = label.font;
+                color = label.color;
+                scale = label.transform.localScale;
+                position = label.transform.localPosition;
+                pivot = label.pivot;
+                width = label.lineWidth;
+                atlas = row.spriteObject.atlas;
+                regular = row.regularSprite;
+                hover = row.hoverSprite;
+                pressed = row.pressedSprite;
+            }
+
+            internal void Restore(Button row)
+            {
+                var label = (UILabel)row.GetComponentInChildren(typeof(UILabel));
+                label.font = font;
+                label.color = color;
+                label.transform.localScale = scale;
+                label.transform.localPosition = position;
+                label.pivot = pivot;
+                label.lineWidth = width;
+                row.spriteObject.atlas = atlas;
+                row.spriteObject.spriteName = regular;
+                row.regularSprite = regular;
+                row.hoverSprite = hover;
+                row.pressedSprite = pressed;
+            }
+        }
         private static void StyleCreateRow(GameObject row)
         {
             var label = (UILabel)row.GetComponentInChildren(typeof(UILabel));
@@ -1982,11 +2386,6 @@ namespace CIM2.Bus
                     button.spriteObject.atlas = nativeSurface.atlas;
                     button.spriteObject.spriteName = nativeSurface.spriteName;
                     button.regularSprite = button.hoverSprite = button.pressedSprite = nativeSurface.spriteName;
-                    var color = (UIButtonColor)row.AddComponent(typeof(UIButtonColor));
-                    color.tweenTarget = button.spriteObject.gameObject;
-                    color.hover = item.m_colorEffect.hover;
-                    color.pressed = item.m_colorEffect.pressed;
-                    color.duration = item.m_colorEffect.duration;
                 }
                 break;
             }

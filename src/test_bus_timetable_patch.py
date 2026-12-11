@@ -9,7 +9,7 @@ import clr
 clr.AddReference(str(ROOT / 'data/Mono.Cecil/lib/net40/Mono.Cecil.dll'))
 from Mono.Cecil import AssemblyDefinition
 from Mono.Cecil.Cil import Instruction, OpCodes
-from bus_timetable_patch import inspect, inspect_version, apply, contracts, _types, native_view, _targets, _method_contract, TARGETS
+from bus_timetable_patch import inspect, inspect_version, apply, contracts, _types, native_view, _targets, _method_contract, TARGETS, LEGACY_CONTRACTS
 from bus_hook_signatures import OWNED, NATIVE
 
 
@@ -26,8 +26,9 @@ def check_previous_release(path):
     try:
         module = assembly.MainModule
         assert inspect_version(module) == '0.3.4'
-        holder_name = '<PrivateImplementationDetails>{49B3CFB3-F46E-4DA1-81CA-47F4660ECA74}'
+        holder_name, = (name for name in LEGACY_CONTRACTS if name in _types(module))
         previous_holders = {name for name in _types(module) if name.startswith('<PrivateImplementationDetails>')}
+        old_bus_roots = {name for name in _types(module) if name.startswith('CIM2.Bus.')}
         holder = _types(module)[holder_name]
         field = holder.Fields[0]
         original_name = field.Name
@@ -38,10 +39,12 @@ def check_previous_release(path):
             field.Name = original_name
         with native_view(module):
             assert holder_name not in _types(module)
+            assert not old_bus_roots.intersection(_types(module))
         assert previous_holders.issubset(_types(module))
         assert apply(module, True)
         assert inspect_version(module) == 'current'
         assert holder_name not in _types(module)
+        assert 'CIM2.Bus.BusTimetableDefaultMenu' not in _types(module)
         assert not apply(module, True)
     finally:
         assembly.Dispose()

@@ -472,7 +472,13 @@ namespace CIM2.Bus
                             candidates.Add(item);
                     copyLines = candidates.ToArray();
                     binding.CopySourceNames = new string[copyLines.Length];
-                    for (int index = 0; index < copyLines.Length; index++) binding.CopySourceNames[index] = copyLines[index].GetName();
+                    binding.CopySourceNumbers = new string[copyLines.Length];
+                    for (int index = 0; index < copyLines.Length; index++)
+                    {
+                        binding.CopySourceNames[index] = copyLines[index].GetName();
+                        binding.CopySourceNumbers[index] = CopyLineNumbers(copyLines[index]);
+                    }
+                    binding.LineNumber = CopyLineNumbers(line);
                 }
                 finally { state.ExitSimulationData(); }
 
@@ -494,6 +500,15 @@ namespace CIM2.Bus
                 editor = BusTimetableWindow.Open(prefab, binding);
                 if (binding.LegacyMode) OpenLegacy();
                 return editor;
+            }
+
+            private static string CopyLineNumbers(LineData source)
+            {
+                string id = source.m_type.m_id;
+                string number = Convert.ToString(source.m_number, System.Globalization.CultureInfo.InvariantCulture);
+                string mode = id == "bus" ? "公交" : id == "trolleybus" ? "无轨" : String.Empty;
+                return number + " " + mode + number + " " +
+                    Convert.ToString(source.m_objectID, System.Globalization.CultureInfo.InvariantCulture);
             }
 
             private static InputDialog ReadNameDialog(SelectionPanel panel)

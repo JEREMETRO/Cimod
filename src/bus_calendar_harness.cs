@@ -57,6 +57,17 @@ internal static class BusCalendarHarness
         var tail = TimetableConversion.UseEditablePeriods(Day(Direction.Down, 1, uneven));
         var departures = Calendar.ExpandDay(tail);
         Equal(Minutes(346), departures[departures.Length - 1].Ticks, "legacy final trip is preserved off cadence");
+        foreach (ServicePeriod period in tail.Periods)
+            if (period.IsSingle && period.StartTicks == Minutes(346))
+                throw new Exception("An off-cadence legacy terminal trip must not become an artificial single period.");
+        var late = ServicePeriod.Imported(1260, 1440, 20, new[] {
+            new LegacyDeparture(Minutes(1265), 0, 0, 0), new LegacyDeparture(Minutes(1285), 0, 0, 0),
+            new LegacyDeparture(Minutes(1305), 0, 0, 0), new LegacyDeparture(Minutes(1325), 0, 0, 0),
+            new LegacyDeparture(Minutes(1345), 0, 0, 0), new LegacyDeparture(Minutes(1365), 0, 0, 0),
+            new LegacyDeparture(Minutes(1385), 0, 0, 0) });
+        var lateDay = TimetableConversion.UseEditablePeriods(Day(Direction.Down, 1, late));
+        Equal(1, lateDay.PeriodCount, "an aligned late service is one regular period");
+        Equal(1385, lateDay.Periods[0].EndMinute, "23:05 stays the terminal trip");
         var overnight = ServicePeriod.Imported(0, 360, 20, new[] {
             new LegacyDeparture(Minutes(1445) + TimeSpan.TicksPerSecond * 30, 0, 0, 0),
             new LegacyDeparture(Minutes(1465) + TimeSpan.TicksPerSecond * 30, 0, 0, 0) });
@@ -79,6 +90,40 @@ internal static class BusCalendarHarness
         foreach (Departure departure in Calendar.ExpandDay(seamDay))
             if (departure.Ticks == Minutes(450)) finalAtBoundary++;
         Equal(1, finalAtBoundary, "a legacy terminal trip at a fixed boundary belongs to exactly one period");
+
+        var following = new ServicePeriod(450, 510, 10);
+        var smoothed = TimetableConversion.SmoothHeadway(new ServicePeriod(360, 450, 20), following);
+        Equal(19, smoothed.IntervalMinutes, "reduce the interval to balance the transition while retaining five departures");
+        Equal(Calendar.ExpandDay(Day(Direction.Down, 1, new ServicePeriod(360, 450, 20), following)).Length,
+            Calendar.ExpandDay(Day(Direction.Down, 1, smoothed, following)).Length, "smoothing preserves the trip count");
+        Equal(21, TimetableConversion.SmoothHeadway(new ServicePeriod(360, 458, 20),
+            new ServicePeriod(458, 510, 9)).IntervalMinutes, "increasing the interval can also improve the transition");
+        Equal(22, TimetableConversion.SmoothHeadway(new ServicePeriod(360, 450, 20),
+            new ServicePeriod(480, 510, 10)).IntervalMinutes, "a short inactive period does not break a service block");
+        Equal(20, TimetableConversion.SmoothHeadway(new ServicePeriod(360, 450, 20),
+            new ServicePeriod(630, 690, 10)).IntervalMinutes, "a gap of exactly three hours is a service break");
+
+        var beforeBreak = ServicePeriod.Imported(1260, 1440, 20, new[] {
+            new LegacyDeparture(Minutes(1260), 0, 0, 0), new LegacyDeparture(Minutes(1280), 0, 0, 0),
+            new LegacyDeparture(Minutes(1303), 0, 0, 0) });
+        var afterBreak = ServicePeriod.Imported(240, 360, 20, new[] {
+            new LegacyDeparture(Minutes(1680), 0, 0, 0), new LegacyDeparture(Minutes(1700), 0, 0, 0) });
+        var separate = TimetableConversion.UseEditablePeriods(Day(Direction.Down, 1, beforeBreak, afterBreak));
+        Departure[] separateDepartures = Calendar.ExpandDay(separate);
+        long lastBeforeBreak = 0;
+        foreach (Departure trip in separateDepartures)
+            if (trip.Ticks < Calendar.TicksPerDay) lastBeforeBreak = trip.Ticks;
+        Equal(Minutes(1303), lastBeforeBreak, "the final departure of the first service block is retained exactly");
+        Equal(Minutes(1700), separateDepartures[separateDepartures.Length - 1].Ticks,
+            "the final departure of the second service block is retained exactly");
+        var exactBreak = new LegacyTimetable(2, Minutes(60), Minutes(280), Minutes(20), 0, 0,
+            new[] { Minutes(60), Minutes(80), Minutes(260), Minutes(280) });
+        var exactBreakDay = TimetableConversion.UseEditablePeriods(TimetableConversion.ImportLegacy(1, Direction.Down,
+            new[] { exactBreak }).Schedule);
+        Departure[] exactBreakTrips = Calendar.ExpandDay(exactBreakDay);
+        Equal(4, exactBreakTrips.Length, "the three-hour stop is preserved even within one default period");
+        Equal(Minutes(80), exactBreakTrips[1].Ticks, "the original final trip before the stop remains exact");
+        Equal(Minutes(260), exactBreakTrips[2].Ticks, "the original first trip after the stop remains exact");
     }
 
     private static void SundayOwnsDeparturesAfterMidnight()
@@ -408,7 +453,7 @@ internal static class BusCalendarHarness
         Equal(Minutes(1020), tables[1].Rows[0], "late first departure");
 
         int[] gaps = { 179, 180, 181 };
-        int[] expectedTables = { 1, 1, 2 };
+        int[] expectedTables = { 1, 2, 2 };
         for (int index = 0; index < gaps.Length; ++index)
             Equal(expectedTables[index], ActiveTables(TimetableConversion.ProjectLegacy(new[] {
                 Singles(1, 360, 360 + gaps[index]) })).Length, "three hour edge");

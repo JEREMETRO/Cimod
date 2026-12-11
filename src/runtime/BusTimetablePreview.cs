@@ -19,6 +19,7 @@ namespace CIM2.Bus
         private UILabel errorLabel;
         private int visibleRows;
         private int windowHeight;
+        private Transform editorAnchor;
         private int windowWidth, columnWidth;
         private int tokenWidth;
         private bool closing;
@@ -38,7 +39,7 @@ namespace CIM2.Bus
         }
 
         internal static BusTimetablePreview Open(TimetableDialog prefab, Transform owner, string caption,
-            Departure[] down, Departure[] up)
+            int editorWidth, int editorHeight, Departure[] down, Departure[] up)
         {
             TimetableDialog window = (TimetableDialog)((FloatingWindow)prefab).CreateInstance(owner.parent,
                 owner.localPosition + new Vector3(36, -18, 0), false);
@@ -50,12 +51,9 @@ namespace CIM2.Bus
                 window.gameObject.name = "Bus Timetable Preview";
                 Transform cover = window.transform.Find("Cover");
                 if (cover != null) cover.gameObject.SetActive(false);
+                preview.editorAnchor = owner;
                 preview.ShowSchedule(caption, down, up);
-                float width = NativeTimetableControls.LogicalViewport(owner).x;
-                float editorX = -Math.Max(0, width - 790 - 30) / 2;
-                float previewX = Math.Max(0, width - preview.windowWidth - 30) / 2;
-                NativeTimetableControls.Move(owner, editorX, owner.localPosition.y);
-                NativeTimetableControls.Move(preview.transform, previewX, 0);
+                preview.PlaceBesideEditor(editorWidth, editorHeight);
                 return preview;
             }
             catch
@@ -66,13 +64,41 @@ namespace CIM2.Bus
             }
         }
 
+        internal void PlaceBesideEditor(int editorWidth, int editorHeight)
+        {
+            Vector3 owner = editorAnchor.localPosition;
+            Vector2 screen = NativeTimetableControls.LogicalViewport(editorAnchor);
+            Vector2 position = PreviewPosition(new Vector2(owner.x, owner.y),
+                new Vector2(editorWidth, editorHeight), new Vector2(windowWidth, windowHeight), screen);
+            NativeTimetableControls.Move(transform, position.x, position.y);
+        }
+
+        internal static Vector2 PreviewPosition(Vector2 owner, Vector2 editor, Vector2 preview, Vector2 viewport)
+        {
+            const int gap = 12;
+            float x = owner.x + (editor.x + preview.x) / 2 + gap;
+            float left = owner.x - (editor.x + preview.x) / 2 - gap;
+            float horizontal = Math.Max(0, (viewport.x - preview.x) / 2 - gap);
+            if (x > horizontal && left >= -horizontal) x = left;
+            float vertical = Math.Max(0, (viewport.y - preview.y) / 2 - gap);
+            float y = owner.y + (editor.y - preview.y) / 2;
+            return new Vector2(Math.Max(-horizontal, Math.Min(horizontal, x)),
+                Math.Max(-vertical, Math.Min(vertical, y)));
+        }
+
         internal void ShowSchedule(string caption, Departure[] down, Departure[] up)
         {
             bool dual = up != null;
             int capacity = dual ? 10 : 25;
             int token = HasSeconds(down) || (dual && HasSeconds(up)) ? 44 : 28;
             Vector2 viewport = NativeTimetableControls.LogicalViewport(transform);
-            int available = Math.Max(300, (int)viewport.x - 830);
+            int available = Math.Max(300, (int)viewport.x - 24);
+            if (editorAnchor != null)
+            {
+                int nearby = (int)(viewport.x / 2 + Math.Abs(editorAnchor.localPosition.x) - 395 - 24);
+                if (nearby >= (dual ? 330 : 210)) available = nearby;
+                else available = Math.Min(available, dual ? 490 : 350);
+            }
             int frameMargin = dual ? 30 : 20;
             int width = Math.Min(76 + capacity * token, (available - frameMargin) / (dual ? 2 : 1));
             capacity = Math.Max(1, Math.Min(capacity, (width - 76) / token));

@@ -13,6 +13,8 @@ LEGACY_CONTRACTS = {
         '4da920de5992b1f0750427d4fdf1c940c360783b7cdfaece9493d4934e17a5f2',
     '<PrivateImplementationDetails>{49B3CFB3-F46E-4DA1-81CA-47F4660ECA74}':
         '9fcb91a2b706a180758a075b6f77e3012818d047f977e1f89b4790a1d7d4285d',
+    '<PrivateImplementationDetails>{03B56FAB-B735-4056-B9F9-6F1891284678}':
+        'c55bebc7ed90aa5f09c340259264c279c8129433691906482e3bcb40976ac41e',
 }
 TARGETS=(('TimetableDialog','CreateInstance',2),('TimetableDialog','OnOK',0),('TimetableDialog','OnCopyTimetable',0),
          ('TimetableDialog','OnCustomizeOK',1),('TimetableDialog','OnCustomizeCancel',0),
@@ -527,8 +529,15 @@ def _restore_access(module):
         else:raise RuntimeError('Bus access restoration target missing: '+name)
 
 
-def _remove(module):
+def _owned_runtime_roots(module):
     from bus_hook_signatures import OWNED
+    known = set(OWNED) | LEGACY_CONTRACTS.keys()
+    # Inspection has proved every CIM2.Bus root, including classes renamed
+    # between verified releases. Remove a root and its nested types together.
+    return [t for t in module.Types if str(t.FullName).startswith(PREFIX) or str(t.FullName) in known]
+
+
+def _remove(module):
     targets=_targets(module)
     for key,method in targets.items():
         name=BACKUP+str(method.Name).replace('.','_')
@@ -537,8 +546,9 @@ def _remove(module):
     path_backup=_path_backup(module)
     if path_backup is not None:_clone_body(path_backup,_path_method(module))
     _restore_access(module)
+    for t in _owned_runtime_roots(module):
+        module.Types.Remove(t)
     for t in list(_types(module).values()):
-        if str(t.FullName) in (*OWNED, *LEGACY_CONTRACTS):module.Types.Remove(t);continue
         for m in list(t.Methods):
             if str(m.Name).startswith('CIM2_Bus'):t.Methods.Remove(m)
 
@@ -585,7 +595,6 @@ def native_view(module):
 @contextmanager
 def _native_view_unchecked(module):
     """Internal only: the caller has already proved every fixed bus contract."""
-    from bus_hook_signatures import OWNED
     token=_NATIVE_VIEWS.set(_NATIVE_VIEWS.get()|{module})
     bodies=[];removed_methods=[];removed_types=[];attributes=[]
     try:
@@ -597,10 +606,9 @@ def _native_view_unchecked(module):
         for t in _types(module).values():
             for member in list(t.Fields)+list(t.Methods):attributes.append((member,member.Attributes))
         _restore_access(module)
+        for t in _owned_runtime_roots(module):
+            removed_types.append((module.Types.IndexOf(t),t));module.Types.Remove(t)
         for t in list(_types(module).values()):
-            if str(t.FullName) in (*OWNED, *LEGACY_CONTRACTS):
-                removed_types.append((module.Types.IndexOf(t),t));module.Types.Remove(t)
-                continue
             for method in list(t.Methods):
                 if str(method.Name).startswith('CIM2_Bus'):
                     removed_methods.append((t,t.Methods.IndexOf(method),method));t.Methods.Remove(method)
