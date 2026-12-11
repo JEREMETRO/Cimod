@@ -6,7 +6,10 @@ BACKUP='CIM2_BusOriginal_'
 # CLR compiler-generated array holder in the original 0.3.4 timetable DLL.
 RELEASED_ARRAYS = '<PrivateImplementationDetails>{5D556F69-DC85-4B81-9AF5-A51EA1373622}'
 RELEASED_CONTRACT = 'd31bf82f15f3836786effc6a8b731e694a914aaa361559d943ea41d7082fabd0'
-FIRST_HOTFIX_CONTRACT = '4da920de5992b1f0750427d4fdf1c940c360783b7cdfaece9493d4934e17a5f2'
+FIRST_HOTFIX_CONTRACTS = (
+    '4da920de5992b1f0750427d4fdf1c940c360783b7cdfaece9493d4934e17a5f2',  # Standalone bus
+    '1c3c2a3287d80e1d6a416c3538c5ed37926e0c90ddc1d70764bccf3027b31bcf',  # Bus with Arrival
+)
 TARGETS=(('TimetableDialog','CreateInstance',2),('TimetableDialog','OnOK',0),('TimetableDialog','OnCopyTimetable',0),
          ('TimetableDialog','OnCustomizeOK',1),('TimetableDialog','OnCustomizeCancel',0),
          ('LineData','TickVehicleSpawning',0),('LineData','TickRunningVehicles',0),('LineData','StopsUpdated',0),
@@ -479,7 +482,7 @@ def inspect_version(module):
     actual = _canonical(contracts(module,OWNED))
     if actual == _canonical(INSTALLED):
         version = 'current'
-    elif RELEASED_ARRAYS not in types and hashlib.sha256(actual.encode('ascii')).hexdigest() == FIRST_HOTFIX_CONTRACT:
+    elif RELEASED_ARRAYS not in types and hashlib.sha256(actual.encode('ascii')).hexdigest() in FIRST_HOTFIX_CONTRACTS:
         version = '0.3.4'
     else:
         released = _canonical(contracts(module, (*OWNED, RELEASED_ARRAYS))) if RELEASED_ARRAYS in types else ''
