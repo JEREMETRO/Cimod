@@ -11,6 +11,15 @@ from pathlib import Path
 from app_paths import BACKUP_ROOT
 from model_settings import EXPECTED_ASSEMBLY_SHA256
 
+def drop_retired_schedule_setting(meta: dict) -> None:
+    schedule = meta.get('plan_schedule')
+    if isinstance(schedule, dict):
+        schedule.pop('evening_supplement_percent', None)
+    settings = meta.get('editor_settings')
+    if isinstance(settings, dict):
+        settings.pop('daily.evening_supplement_percent', None)
+
+
 def sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:

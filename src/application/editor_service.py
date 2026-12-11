@@ -20,6 +20,7 @@ from application.settings_schema import (EditorSnapshot, FIELDS, FileIdentity, S
                                          format_value, validate_draft)
 
 logger = logging.getLogger(__name__)
+RECOVERY_SETTINGS = (*FIELDS, 'daily.enabled')
 
 
 @dataclass(frozen=True)
@@ -63,7 +64,8 @@ def _remember_editor_settings(work: Path, values: dict) -> None:
     meta = json.loads(sidecar.read_text(encoding='utf-8')) if sidecar.is_file() else {}
     meta['base_sha256'] = EXPECTED_ASSEMBLY_SHA256
     meta['modified_sha256'] = file_storage.sha256(work)
-    meta['editor_settings'] = {key: values[key] for key in FIELDS if key in values}
+    meta['editor_settings'] = {key: values[key] for key in RECOVERY_SETTINGS if key in values}
+    file_storage.drop_retired_schedule_setting(meta)
     sidecar.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding='utf-8')
 
 
@@ -661,11 +663,18 @@ class EditorService:
                 changes = validate_draft(clean, raw, True, SaveScope.ALL_CHANGES)
                 if not isinstance(changes, ValidatedChanges):
                     raise ValueError('上次保存的设置无法恢复：' + changes[0].message)
-                self._apply(work, changes.values, changes.dirty_keys, changes.include_daily_plan)
+                wanted = {key: previous[key] for key in RECOVERY_SETTINGS if previous.get(key) is not None
+                          and key != 'simulation.x64_enabled'}
+                daily_enabled = wanted.get('daily.enabled', bool(meta.get('plan_schedule', {}).get('enabled')))
+                dirty = set(changes.dirty_keys)
+                if daily_enabled:
+                    dirty.add('daily.enabled')
+                self._apply(work, changes.values, frozenset(dirty), daily_enabled)
                 staged = self.inspect(work)
-                for key in changes.dirty_keys:
-                    if changes.values[key] != staged.values.get(key):
-                        raise ValueError('修复暂存文件的设置未通过验证：' + FIELDS[key].label)
+                for key, value in wanted.items():
+                    if value != staged.values.get(key):
+                        label = FIELDS[key].label if key in FIELDS else '日常活动计划'
+                        raise ValueError('修复暂存文件的设置未通过验证：' + label)
                 _remember_editor_settings(work, dict(staged.values, **{
                     'simulation.x64_enabled': self._runtime_manager(path).inspect()}))
                 self._check_identity(identity)

@@ -45,9 +45,6 @@ PLAN_DEFAULTS = {
     "morning_dispersion_minutes": round(32 ** 3 / (3 * math.sqrt(3) * 60)),
     "leisure_dispersion_minutes": round(128 * 256 / (3 * 60)),
     "evening_dispersion_minutes": round(32 ** 3 / (3 * math.sqrt(3) * 60)),
-    # Evening top-up is deliberately disabled in the v1 schedule runtime;
-    # this cap is persisted so it can be enabled safely in a future runtime.
-    "evening_supplement_percent": 0,
 }
 PLAN_SENTINEL_FLOOR = 2_000_000_000
 DEFAULT_GAME_ROOT = Path(r"D:\Program Files (x86)\Steam\steamapps\common\Cities in Motion 2")

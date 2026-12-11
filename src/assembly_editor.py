@@ -8,7 +8,7 @@ import os
 import struct
 from pathlib import Path
 from model_settings import *
-from file_storage import sha256, _commit_assembly_pair
+from file_storage import sha256, _commit_assembly_pair, drop_retired_schedule_setting
 from transit_budget import (configure_search_strength, validate_search_strength,
                             configure_candidate_percent, validate_candidate_percent, CANDIDATE_PERCENT_DEFAULT)
 
@@ -60,6 +60,7 @@ class AssemblyEditor:
             if not sidecar_trusted:
                 self.pe = None
                 raise ValueError("程序集旁存在与当前 DLL 不匹配的 sidecar，拒绝修改")
+        drop_retired_schedule_setting(sidecar_meta)
         self.sidecar_meta = sidecar_meta
         if self.original_sha256 == EXPECTED_ASSEMBLY_SHA256:
             self.trust_kind = "original"
@@ -470,7 +471,6 @@ class AssemblyEditor:
                                   morning_dispersion_minutes: int = PLAN_DEFAULTS["morning_dispersion_minutes"],
                                   leisure_dispersion_minutes: int = PLAN_DEFAULTS["leisure_dispersion_minutes"],
                                   evening_dispersion_minutes: int = PLAN_DEFAULTS["evening_dispersion_minutes"],
-                                  evening_supplement_percent: int = PLAN_DEFAULTS["evening_supplement_percent"],
                                   transit_time_multiplier: int = TRANSIT_TIME_MULTIPLIER_DEFAULT,
                                   max_lines: int = 0,
                                   transit_service_enabled: bool = False,
@@ -496,9 +496,6 @@ class AssemblyEditor:
         }
         if any(not 1 <= value <= 1000 for value in dispersions.values()):
             raise ValueError("计划时间离散度必须在 1..1000 分钟之间")
-        evening_supplement_percent = int(evening_supplement_percent)
-        if not 0 <= evening_supplement_percent <= 100:
-            raise ValueError("晚间追加计划上限必须在 0%..100% 之间")
         transit_time_multiplier = int(transit_time_multiplier)
         if not 0 <= transit_time_multiplier <= 1000:
             raise ValueError("公交方案比较乘数必须在 0..1000 之间")
@@ -1104,7 +1101,6 @@ class AssemblyEditor:
                          "leisure_minutes": leisure_minutes,
                          "new_citizen_cutoff_minutes": new_citizen_cutoff_minutes,
                          "pregen_end_minutes": pregen_end_minutes, **dispersions,
-                         "evening_supplement_percent": evening_supplement_percent,
                          "transit_time_multiplier": transit_time_multiplier,
                          "max_lines": max_lines,
                          "max_lines_enabled": bool(max_lines),

@@ -37,7 +37,6 @@ def full_synthetic_session():
     values.update({f'daily.{key}': value for key, value in PLAN_DEFAULTS.items()})
     values.update({f'daily.{key}': value for key, value in ACTIVITY_PROBABILITY_DEFAULTS.items()})
     values['daily.second_leisure_roll'] = 1
-    values['daily.evening_supplement_percent'] = 35
     values.update({f'chains.{day}.{group}.{template}': value
                    for day, groups in CHAIN_RECOMMENDED_BP.items()
                    for group, row in groups.items() for template, value in row.items()})
@@ -157,7 +156,6 @@ class QtSettingsPagesTests(unittest.TestCase):
         self.assertIsNone(page.findChild(QLineEdit, 'daily.evening_supplement_percent'))
         self.assertIsNotNone(page.findChild(QLineEdit, 'daily.second_leisure_roll'))
         self.assertEqual(page.findChild(QLineEdit, 'daily.second_leisure_roll').text(), '1')
-        self.assertEqual(self.session.snapshot.values['daily.evening_supplement_percent'], 35)
         self.assertFalse(self.session.active_dirty_keys)
         self.assertTrue(all(not widget.objectName().startswith('ruleset.') for widget in page.findChildren(QLineEdit)))
 

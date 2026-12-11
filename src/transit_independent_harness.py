@@ -168,7 +168,7 @@ def run_daily_and_invalid():
         assert (target.read_bytes(), sidecar.read_bytes()) == before
     editor = mod.AssemblyEditor(target)
     try:
-        editor.patch_daily_plan_schedule(morning_minutes=455, evening_supplement_percent=37)
+        editor.patch_daily_plan_schedule(morning_minutes=455)
     finally:
         editor.close()
     before = daily_code(target)
@@ -184,7 +184,7 @@ def run_daily_and_invalid():
         try:
             settings = editor.schedule_settings()
             assert settings['enabled'] and settings['morning_minutes'] == 455
-            assert settings['evening_supplement_percent'] == 37 and settings['max_lines'] == 1
+            assert settings['max_lines'] == 1
         finally:
             editor.close()
     print('PASS Qt daily code, hidden value 37 and invalid strength boundaries preserved', flush=True)

@@ -29,7 +29,6 @@ def synthetic_snapshot():
             'daily.pregen_end_minutes': 330,
             'daily.morning_dispersion_minutes': 105,
             'daily.second_leisure_roll': 1,
-            'daily.evening_supplement_percent': 35,
             'daily.chain_mode': 'template',
             'chains.friday.Student.0': 200,
             'chains.friday.Student.21': 9800,
@@ -107,7 +106,6 @@ class EditorSessionTests(unittest.TestCase):
         self.session.set_value('fixes.map_recovery', True)
         changes = self.session.validate(SaveScope.MAP_FIX)
         self.assertEqual(changes.values['daily.second_leisure_roll'], 1)
-        self.assertEqual(changes.values['daily.evening_supplement_percent'], 35)
         self.assertEqual(changes.values['future.setting'], {'nested': [1, 2]})
         saved = EditorSnapshot(self.snapshot.identity, changes.values, self.snapshot.metadata, 'synthetic')
         self.session.accept_saved(saved, SaveScope.MAP_FIX)
@@ -254,7 +252,7 @@ class EditorSessionTests(unittest.TestCase):
         self.assertIn('周五', issues[0].message)
 
     def test_unknown_hidden_and_file_state_keys_cannot_be_edited(self):
-        for key in ('future.setting', 'ruleset.foo', 'daily.enabled', 'daily.evening_supplement_percent'):
+        for key in ('future.setting', 'ruleset.foo', 'daily.enabled'):
             with self.subTest(key=key), self.assertRaises(KeyError):
                 self.session.set_value(key, '1')
 

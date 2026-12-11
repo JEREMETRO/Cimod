@@ -139,8 +139,7 @@ class BackendBoundaryTests(unittest.TestCase):
                 editor.patch_citizen_weights(values)
                 editor.patch_group_penalty(204800)
                 editor.patch_daily_plan_schedule(chain_mode='template', chain_probabilities=mod.CHAIN_RECOMMENDED_BP,
-                                                 max_lines=2, activity_probabilities={**mod.ACTIVITY_PROBABILITY_DEFAULTS, 'second_leisure_roll': 1},
-                                                 evening_supplement_percent=35)
+                                                 max_lines=2, activity_probabilities={**mod.ACTIVITY_PROBABILITY_DEFAULTS, 'second_leisure_roll': 1})
             finally:
                 editor.close()
             for method in ('patch_game_fixes', 'patch_map_recovery'):

@@ -61,11 +61,22 @@ class TransactionTests(unittest.TestCase):
         self.assertFalse((self.folder / 'backups').exists())
 
     def test_repair_rebuilds_an_unreadable_dll_from_the_last_saved_settings(self):
+        from assembly_editor import AssemblyEditor
+        file_storage.backup(self.target, self.folder / 'backups')
+        editor = AssemblyEditor(self.target)
+        try:
+            editor.patch_daily_plan_schedule(morning_minutes=480)
+        finally:
+            editor.close()
+        self.snapshot = self.service.inspect(self.target)
         desired = self.snapshot.values['transit.group_penalty'] + 1
         session = self.draft('transit.group_penalty', str(desired))
         result = self.service.save(self.snapshot, session.validate(SaveScope.ALL_CHANGES), SaveScope.ALL_CHANGES)
         saved = json.loads(self.sidecar.read_text(encoding='utf-8'))
         self.assertEqual(saved['editor_settings']['transit.group_penalty'], desired)
+        saved['editor_settings']['daily.evening_supplement_percent'] = 35
+        saved['plan_schedule']['evening_supplement_percent'] = 35
+        self.sidecar.write_text(json.dumps(saved), encoding='utf-8')
         self.target.write_bytes(b'damaged file')
         damaged_pair = self.pair()
         with self.assertRaises(OperationError) as caught:
@@ -73,8 +84,20 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 'inspect_failed')
         repaired = self.service.repair(self.target)
         self.assertEqual(repaired.snapshot.values['transit.group_penalty'], result.snapshot.values['transit.group_penalty'])
+        self.assertTrue(repaired.snapshot.values['daily.enabled'])
+        self.assertEqual(repaired.snapshot.values['daily.morning_minutes'], 480)
+        self.assertNotIn('evening_supplement_percent', self.sidecar.read_text(encoding='utf-8'))
         self.assertEqual(repaired.backup.backup_path.read_bytes(), damaged_pair[0])
         self.assertEqual(repaired.backup.sidecar_backup_path.read_bytes(), damaged_pair[1])
+
+    def test_repair_keeps_a_transit_only_configuration(self):
+        session = self.draft('transit.time_multiplier', '8')
+        result = self.service.save(self.snapshot, session.validate(SaveScope.ALL_CHANGES), SaveScope.ALL_CHANGES)
+        self.assertFalse(result.snapshot.values['daily.enabled'])
+        self.target.write_bytes(b'damaged file')
+        repaired = self.service.repair(self.target)
+        self.assertFalse(repaired.snapshot.values['daily.enabled'])
+        self.assertEqual(repaired.snapshot.values['transit.time_multiplier'], 8)
 
     def test_external_sidecar_change_is_rejected(self):
         session = self.draft('fixes.map_recovery', True)
@@ -332,19 +355,20 @@ class TransactionTests(unittest.TestCase):
         self.assertFalse(snapshot.values['fixes.map_recovery'])
         self.assertFalse(snapshot.values['fixes.ui_mesh_capacity'])
 
-    def test_full_save_preserves_daily_hidden_and_unknown_metadata(self):
+    def test_full_save_removes_retired_schedule_setting_and_preserves_unknown_metadata(self):
         # A real daily patch with held drafts and legacy compatibility values.
         from assembly_editor import AssemblyEditor
         editor = AssemblyEditor(self.target)
         try:
             editor.patch_daily_plan_schedule(activity_probabilities={'weekday_work': 9, 'weekend_work': 2, 'leisure_branch_1': 9,
-                                                                    'leisure_branch_2': 7, 'leisure_branch_3': 5, 'second_leisure_roll': 1},
-                                             evening_supplement_percent=35)
+                                                                    'leisure_branch_2': 7, 'leisure_branch_3': 5, 'second_leisure_roll': 1})
         finally:
             editor.close()
         meta = json.loads(self.sidecar.read_text(encoding='utf-8'))
         meta['unknown'] = {'nested': ['preserve', 3]}
         meta['plan_schedule']['future_setting'] = 42
+        meta['plan_schedule']['evening_supplement_percent'] = 35
+        meta['editor_settings'] = {'daily.evening_supplement_percent': 35}
         self.sidecar.write_text(json.dumps(meta), encoding='utf-8')
         self.snapshot = self.service.inspect(self.target)
         session = self.draft('transit.group_penalty', '204800')
@@ -353,7 +377,8 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(result.snapshot.values['transit.group_penalty'], 204800)
         self.assertTrue(result.snapshot.values['daily.enabled'])
         self.assertEqual(result.snapshot.values['daily.second_leisure_roll'], 1)
-        self.assertEqual(result.snapshot.values['daily.evening_supplement_percent'], 35)
+        self.assertNotIn('daily.evening_supplement_percent', result.snapshot.values)
+        self.assertNotIn('evening_supplement_percent', self.sidecar.read_text(encoding='utf-8'))
         self.assertEqual(result.snapshot.metadata['unknown'], meta['unknown'])
         self.assertEqual(result.snapshot.metadata['plan_schedule']['future_setting'], 42)
         self.assertEqual(result.snapshot.values['daily.morning_minutes'], self.snapshot.values['daily.morning_minutes'])

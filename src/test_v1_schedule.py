@@ -44,7 +44,7 @@ assert meta["plan_schedule"]["leisure_minutes"] == 720
 assert meta["plan_schedule"]["morning_dispersion_minutes"] == 105
 assert meta["plan_schedule"]["leisure_dispersion_minutes"] == 182
 assert meta["plan_schedule"]["evening_dispersion_minutes"] == 105
-assert meta["plan_schedule"]["evening_supplement_percent"] == 0
+assert "evening_supplement_percent" not in meta["plan_schedule"]
 assert meta["plan_schedule"]["plan_chain_model"]["enabled"] is False
 assert meta["plan_schedule"]["plan_chain_model"]["day_types"] == CHAIN_RECOMMENDED_BP
 assert meta["modified_sha256"] == sha256(target)
@@ -233,7 +233,6 @@ timing_editor.patch_daily_plan_schedule(
     morning_dispersion_minutes=60,
     leisure_dispersion_minutes=240,
     evening_dispersion_minutes=30,
-    evening_supplement_percent=35,
 )
 timing_meta = json.loads(timing.with_suffix(timing.suffix + ".cim2mod.json").read_text(encoding="utf-8"))["plan_schedule"]
 assert timing_meta["patch_version"] == PLAN_PATCH_VERSION
@@ -241,7 +240,6 @@ assert timing_meta["leisure_minutes"] == 675
 assert timing_meta["morning_dispersion_minutes"] == 60
 assert timing_meta["leisure_dispersion_minutes"] == 240
 assert timing_meta["evening_dispersion_minutes"] == 30
-assert timing_meta["evening_supplement_percent"] == 35
 
 from Mono.Cecil import AssemblyDefinition
 timing_assembly = AssemblyDefinition.ReadAssembly(str(timing))
