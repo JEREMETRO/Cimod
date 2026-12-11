@@ -34,6 +34,53 @@ internal static class BusCalendarHarness
         return new DaySchedule(direction, day, periods);
     }
 
+    private static void ImportedEditableTimesDriveDepartures()
+    {
+        var source = new LegacyTimetable(2, Minutes(325), Minutes(1385), Minutes(20), 0, 0,
+            new[] { Minutes(325), Minutes(345), Minutes(365), Minutes(385), Minutes(405), Minutes(425), Minutes(445),
+                Minutes(465), Minutes(1345), Minutes(1365), Minutes(1385) });
+        DaySchedule imported = TimetableConversion.UseEditablePeriods(TimetableConversion.ImportLegacy(1, Direction.Down,
+            new[] { source }).Schedule);
+        Equal(325, imported.Periods[0].StartMinute, "editor displays the imported first departure");
+        Equal(360, imported.Periods[0].EndMinute, "first period retains the fixed 06:00 boundary");
+        Equal(360, imported.Periods[1].StartMinute, "second period retains the fixed 06:00 boundary");
+        Equal(450, imported.Periods[1].EndMinute, "interior period retains the fixed 07:30 boundary");
+        Equal(1385, imported.Periods[imported.Periods.Length - 1].EndMinute, "editor displays the imported last departure");
+        Equal(Minutes(325), Calendar.ExpandDay(imported)[0].Ticks, "first departure survives conversion");
+        foreach (Departure departure in Calendar.ExpandDay(imported))
+            if (departure.Ticks > Minutes(465) && departure.Ticks < Minutes(1345))
+                throw new Exception("A gap between services must stay closed.");
+        foreach (ServicePeriod period in imported.Periods)
+            Equal<LegacyDeparture[]>(null, period.LegacyDepartures, "editable interval uses only the displayed period");
+        var uneven = ServicePeriod.Imported(0, 360, 20, new[] {
+            new LegacyDeparture(Minutes(325), 0, 0, 0), new LegacyDeparture(Minutes(346), 0, 0, 0) });
+        var tail = TimetableConversion.UseEditablePeriods(Day(Direction.Down, 1, uneven));
+        var departures = Calendar.ExpandDay(tail);
+        Equal(Minutes(346), departures[departures.Length - 1].Ticks, "legacy final trip is preserved off cadence");
+        var overnight = ServicePeriod.Imported(0, 360, 20, new[] {
+            new LegacyDeparture(Minutes(1445) + TimeSpan.TicksPerSecond * 30, 0, 0, 0),
+            new LegacyDeparture(Minutes(1465) + TimeSpan.TicksPerSecond * 30, 0, 0, 0) });
+        var overnightDay = TimetableConversion.UseEditablePeriods(Day(Direction.Down, 0, overnight));
+        Equal(1445, overnightDay.Periods[0].StartMinute, "overnight service stays on its original operating day");
+        Equal(overnight.LegacyDepartures[0].Ticks, Calendar.ExpandDay(overnightDay)[0].Ticks, "seconds survive conversion");
+        var split = new LegacyTimetable(2, Minutes(415), Minutes(1015), Minutes(10), 3, 0,
+            new[] { Minutes(415), Minutes(425), Minutes(985), Minutes(995), Minutes(1005), Minutes(1015) });
+        var splitDay = TimetableConversion.UseEditablePeriods(TimetableConversion.ImportLegacy(1, Direction.Down,
+            new[] { split }).Schedule);
+        int shortSegment = 0;
+        foreach (Departure departure in Calendar.ExpandDay(splitDay))
+            if (departure.Ticks >= Minutes(985) && departure.Ticks < Minutes(990)) shortSegment++;
+        Equal(1, shortSegment, "a short reopening segment containing one native trip must not use a one-minute fallback");
+        var seam = new LegacyTimetable(2, Minutes(415), Minutes(450), Minutes(10), 3, 0,
+            new[] { Minutes(415), Minutes(425), Minutes(435), Minutes(445), Minutes(450) });
+        var seamDay = TimetableConversion.UseEditablePeriods(TimetableConversion.ImportLegacy(1, Direction.Down,
+            new[] { seam }).Schedule);
+        int finalAtBoundary = 0;
+        foreach (Departure departure in Calendar.ExpandDay(seamDay))
+            if (departure.Ticks == Minutes(450)) finalAtBoundary++;
+        Equal(1, finalAtBoundary, "a legacy terminal trip at a fixed boundary belongs to exactly one period");
+    }
+
     private static void SundayOwnsDeparturesAfterMidnight()
     {
         Departure[] departures = Calendar.ExpandDay(Day(Direction.Down, 0, new ServicePeriod(1430, 20, 7)));
@@ -489,6 +536,7 @@ internal static class BusCalendarHarness
         {
             ThirtyTwoPeriodsProjectToLegacy();
             SundayOwnsDeparturesAfterMidnight();
+            ImportedEditableTimesDriveDepartures();
             AdjacentOperatingDaysMustNotOverlap();
             BalanceIsPerOperatingDay();
             OffsetDirectionsCanBalance();

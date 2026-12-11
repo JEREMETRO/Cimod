@@ -174,6 +174,7 @@ namespace CIM2.Bus
             internal DaySchedule[] Down, Up, BeforeDown, BeforeUp;
             internal LineData.TimeTable[] Native, BeforeNative;
             internal NativeState Before;
+            internal string ImportError;
         }
 
         private static void SwitchCityMode(GameState city, bool legacy, LineData editedLine,
@@ -191,10 +192,14 @@ namespace CIM2.Bus
                 change.BeforeDown = ReadRegisteredWeek(line, Direction.Down);
                 change.BeforeUp = ReadRegisteredWeek(line, Direction.Up);
                 DaySchedule[] down = line == editedLine && editedDown != null ? editedDown : change.BeforeDown;
-                change.Native = legacy ? ToNativeTables(TimetableConversion.ProjectLegacy(down).Tables)
+                change.Native = legacy && down != null ? ToNativeTables(TimetableConversion.ProjectLegacy(down).Tables)
                     : line == editedLine && editedLegacy != null ? editedLegacy : line.m_timeTables;
-                ImportWeeks(ToLegacyTables(change.Native), BusDualDispatch.SecondaryIndex(line) >= 0,
-                    legacy, out change.Down, out change.Up);
+                try
+                {
+                    ImportWeeks(ToLegacyTables(change.Native), BusDualDispatch.SecondaryIndex(line) >= 0,
+                        legacy, out change.Down, out change.Up);
+                }
+                catch (ArgumentException error) { change.ImportError = error.Message; }
                 changes.Add(change);
             }
             int applied = 0;
@@ -203,9 +208,14 @@ namespace CIM2.Bus
                 foreach (ModeChange change in changes)
                 {
                     applied++;
-                    string error;
-                    if (!BusDualDispatch.TryRegister(change.Line, change.Down, change.Up, out error))
-                        throw new ArgumentException("切换时刻表失败：" + error);
+                    string error = change.ImportError;
+                    if (error != null || !BusDualDispatch.TryRegister(change.Line, change.Down, change.Up, out error))
+                    {
+                        if (change.Line == editedLine && !legacy && change.ImportError != null)
+                            throw new ArgumentException("无法转换当前线路的时刻表：" + error);
+                        BusDualDispatch.Unregister(change.Line);
+                        Debug.LogWarning(change.Line.GetName() + " 暂用兼容时刻表：" + error);
+                    }
                     if (legacy) change.Line.SetTimeTables(change.Native);
                     Remember(change.Line, legacy, change.Native);
                 }
@@ -217,7 +227,8 @@ namespace CIM2.Bus
                 {
                     ModeChange change = changes[i];
                     string ignored;
-                    BusDualDispatch.TryRegister(change.Line, change.BeforeDown, change.BeforeUp, out ignored);
+                    if (change.BeforeDown == null) BusDualDispatch.Unregister(change.Line);
+                    else BusDualDispatch.TryRegister(change.Line, change.BeforeDown, change.BeforeUp, out ignored);
                     change.Line.SetTimeTables(change.BeforeNative);
                     Remember(change.Line, change.Before != null && change.Before.LegacyMode,
                         change.Before == null ? change.BeforeNative : change.Before.LegacyTables);
@@ -315,12 +326,7 @@ namespace CIM2.Bus
         {
             DaySchedule nominal = TimetableConversion.ImportLegacy(day, direction, native).Schedule;
             if (!preserveExact)
-            {
-                ServicePeriod[] converted = nominal.Periods;
-                for (int index = 0; index < converted.Length; index++)
-                    converted[index] = converted[index].WithLargestVehiclePreference();
-                return new DaySchedule(direction, day, converted);
-            }
+                return TimetableConversion.UseEditablePeriods(nominal);
 
             ServicePeriod[] periods = nominal.Periods;
             var departures = new List<LegacyDeparture>[periods.Length];
@@ -373,7 +379,14 @@ namespace CIM2.Bus
             bool changed = false;
             for (int day = 0; day < down.Length; day++)
             {
-                if (TimetableConversion.LegacyDayMatches(day, baseline, actual)) continue;
+                if (TimetableConversion.LegacyDayMatches(day, baseline, actual))
+                {
+                    if (preserveExact) continue;
+                    down[day] = TimetableConversion.UseEditablePeriods(down[day]);
+                    if (dual) up[day] = TimetableConversion.UseEditablePeriods(up[day]);
+                    changed |= !Object.ReferenceEquals(savedDown[day], down[day]) || dual && !Object.ReferenceEquals(savedUp[day], up[day]);
+                    continue;
+                }
                 down[day] = ImportDay(day, Direction.Down, actual, preserveExact);
                 if (dual) up[day] = new DaySchedule(Direction.Up, day, down[day].Periods);
                 changed = true;

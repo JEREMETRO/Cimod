@@ -288,6 +288,83 @@ namespace CIM2.Bus
             return new PairedDay(ImportLegacy(operatingDay, Direction.Down, tables));
         }
 
+        internal static DaySchedule UseEditablePeriods(DaySchedule day)
+        {
+            ServicePeriod[] periods = day.Periods;
+            var legacy = new List<LegacyDeparture>();
+            foreach (ServicePeriod period in periods)
+                if (period.ImportedRows != null) legacy.AddRange(period.ImportedRows);
+            legacy.Sort(LegacyDeparture.Compare);
+            var blocks = new Dictionary<long, long[]>();
+            var neighbourHeadways = new Dictionary<long, long>();
+            for (int first = 0; first < legacy.Count; )
+            {
+                int next = first + 1;
+                while (next < legacy.Count && legacy[next].Ticks - legacy[next - 1].Ticks < StopThreshold) ++next;
+                long[] block = { legacy[first].Ticks, legacy[next - 1].Ticks };
+                for (; first < next; ++first)
+                {
+                    long tick = legacy[first].Ticks;
+                    blocks[tick] = block;
+                    if (first + 1 < next && tick < legacy[first + 1].Ticks)
+                        neighbourHeadways[tick] = legacy[first + 1].Ticks - tick;
+                }
+            }
+            var editable = new List<ServicePeriod>();
+            bool converted = false;
+            foreach (ServicePeriod bucket in periods)
+            {
+                LegacyDeparture[] rows = bucket.ImportedRows;
+                if (rows == null)
+                {
+                    editable.Add(bucket);
+                    continue;
+                }
+                converted = true;
+                if (rows.Length == 0)
+                {
+                    editable.Add(ServicePeriod.Exact(bucket.StartTicks, bucket.EndTicks, 0,
+                        bucket.PreferSize, bucket.TrainConfiguration));
+                    continue;
+                }
+                int start = 0;
+                while (start < rows.Length)
+                {
+                    int end = start + 1;
+                    LegacyDeparture largest = rows[start];
+                    long[] block = blocks[rows[start].Ticks];
+                    while (end < rows.Length && rows[end].Ticks / Calendar.TicksPerDay == rows[start].Ticks / Calendar.TicksPerDay
+                        && rows[end].Ticks <= block[1])
+                    {
+                        if (rows[end].PreferSize > largest.PreferSize) largest = rows[end];
+                        ++end;
+                    }
+                    long offset = rows[start].Ticks / Calendar.TicksPerDay * Calendar.TicksPerDay;
+                    long first = Math.Max(bucket.StartTicks + offset, block[0]);
+                    long last = Math.Min(bucket.EndTicks + offset, block[1]);
+                    bool endsService = rows[end - 1].Ticks == block[1];
+                    int headway = bucket.IntervalMinutes;
+                    long nextGap;
+                    // A block starting with a single native trip in its first
+                    // bucket has no interval sample in that bucket.
+                    if (headway == 1 && rows[start].Ticks == rows[end - 1].Ticks && rows[start].Ticks == block[0]
+                        && neighbourHeadways.TryGetValue(block[0], out nextGap))
+                        headway = (int)Math.Max(1, (nextGap + Calendar.TicksPerMinute / 2) / Calendar.TicksPerMinute);
+                    long gap = headway * Calendar.TicksPerMinute;
+                    int interval = first == last ? ServicePeriod.FirstOnly
+                        : last - first < gap ? (endsService ? ServicePeriod.FirstAndLast : ServicePeriod.FirstOnly)
+                        : headway;
+                    editable.Add(ServicePeriod.Exact(first, last, interval, largest.PreferSize, largest.TrainConfiguration));
+                    if (endsService && interval < ServicePeriod.FirstAndLast && (last - first) % gap != 0)
+                        editable.Add(ServicePeriod.Exact(last, last, ServicePeriod.FirstOnly, largest.PreferSize, largest.TrainConfiguration));
+                    start = end;
+                }
+            }
+            if (!converted) return day;
+            editable.Sort(delegate(ServicePeriod first, ServicePeriod second) { return first.StartTicks.CompareTo(second.StartTicks); });
+            return new DaySchedule(day.Direction, day.OperatingDay, editable);
+        }
+
         public static bool LegacyDayMatches(int operatingDay, IEnumerable<LegacyTimetable> baseline,
             IEnumerable<LegacyTimetable> current)
         {

@@ -106,7 +106,6 @@ namespace CIM2.Bus
         private TimetableDialog window;
         private BusTimetableBinding binding;
         private BusTimetablePreview preview;
-        private readonly List<GameObject> hiddenByPreview = new List<GameObject>();
         private CustomizeDialog trainPopup;
         private TimetableRowDraft customTrainDraft;
         private PeriodControl customTrainControl;
@@ -123,6 +122,7 @@ namespace CIM2.Bus
         private bool closing;
         private bool initialized;
         private bool capturesMapSelection;
+        private GameObject previewEditorCover;
         private ConfirmDialog legacyConfirmation;
         private ConfirmDialog removeConfirmation;
         private TimetablePage removePage;
@@ -160,7 +160,7 @@ namespace CIM2.Bus
             pages = CreatePages(binding.Down, binding.Up);
             legacyMode = binding.LegacyMode;
             NativeTimetableControls.Frame(window, 790, 418,
-                EditorTitle(binding,binding.TemplateName), "OnBusClose");
+                EditorTitle(binding,binding.TemplateName), "OnBusClose", true);
 
             legacyButton = NativeTimetableControls.Push(prefab, transform, -320, 167, 130,
                 "使用原时刻表", gameObject, "OnBusLegacy", null);
@@ -377,17 +377,12 @@ namespace CIM2.Bus
             preview = null;
         }
 
-        internal void RestorePreviewRows()
+        internal void PreviewClosed(BusTimetablePreview closed)
         {
-            if (!closing && hiddenByPreview.Count != 0)
-            {
-                preview = null;
-                foreach (GameObject child in hiddenByPreview)
-                    if (child != null) child.SetActive(true);
-                window.collider.enabled = true;
-                Focus();
-            }
-            hiddenByPreview.Clear();
+            if (!object.ReferenceEquals(preview, closed)) return;
+            preview = null;
+            if (previewEditorCover != null) previewEditorCover.SetActive(true);
+            previewEditorCover = null;
         }
 
         private void CapturePage()
@@ -405,6 +400,7 @@ namespace CIM2.Bus
             RefreshCounts();
             LayoutPeriods();
             RefreshButtons();
+            RefreshPreview(false);
         }
 
         private void LayoutPeriods()
@@ -412,9 +408,9 @@ namespace CIM2.Bus
             int visible = pages[0, group].Rows.Length;
             if (binding.DualDispatch) visible = Math.Max(visible, pages[1, group].Rows.Length);
             visible = VisibleEditorRows(visible);
-            bool warning = !String.IsNullOrEmpty(imbalance.text);
+            bool warningRow = binding.DualDispatch && !String.IsNullOrEmpty(imbalance.text);
             messageLayout = !String.IsNullOrEmpty(status.text);
-            int height = 142 + visible * PeriodHeight + (warning ? 20 : 0) + (messageLayout ? 36 : 0);
+            int height = 142 + visible * PeriodHeight + (warningRow ? 24 : 0) + (messageLayout ? 36 : 0);
             int shift = (height - 418) / 2;
             NativeTimetableControls.ResizeFrame(window, EditorWidth, height);
             foreach (Transform control in header)
@@ -430,12 +426,13 @@ namespace CIM2.Bus
                     height / 2f - 86);
                 NativeTimetableControls.Move(controls.Scroll.m_scrollArea.transform, 0,
                     -(VisiblePeriodRows - 1) * PeriodHeight / 2f);
-                NativeTimetableControls.Move(controls.Count.transform, controls.CountX, toolsY);
+                float countX = warningRow && i == 1 ? 278 : controls.CountX;
+                NativeTimetableControls.Move(controls.Count.transform, countX, toolsY);
                 foreach (Button button in controls.Actions)
-                    NativeTimetableControls.Move(button.transform, button.transform.localPosition.x, toolsY);
+                    NativeTimetableControls.Move(button.transform, button.transform.localPosition.x, toolsY - (warningRow ? 24 : 0));
             }
-            NativeTimetableControls.Move(status.transform, -385, toolsY - (warning ? 40 : 20));
-            NativeTimetableControls.Move(imbalance.transform, 0, toolsY - 22);
+            NativeTimetableControls.Move(status.transform, -385, toolsY - (warningRow ? 44 : 20));
+            NativeTimetableControls.Move(imbalance.transform, 0, toolsY);
             NativeTimetableControls.MoveFooter(window, footerY);
             NativeTimetableControls.Move(defaultSource.transform, defaultSource.transform.localPosition.x, footerY);
             RefreshPeriodActions();
@@ -501,8 +498,25 @@ namespace CIM2.Bus
                 directions[i].Count.text = (binding.DualDispatch ? String.Empty : "班次　") +
                     (legacyMode ? "—" : GroupCountText(pages, (Direction)i, group));
             }
-            imbalance.text = !legacyMode && binding.DualDispatch && GroupHasImbalance(pages, group)
-                ? "双向班次未配平！" : String.Empty;
+            imbalance.text = legacyMode ? String.Empty : GroupConflict();
+            if (!legacyMode && binding.DualDispatch && imbalance.text.Length == 0 && GroupHasImbalance(pages, group))
+                imbalance.text = "双向班次未配平！";
+        }
+
+        private string GroupConflict()
+        {
+            for (int day = 0; day < Calendar.DaysPerWeek; day++)
+            {
+                if (DayGroups[day] != group) continue;
+                for (int index = 0; index < directions.Length; index++)
+                {
+                    if (directions[index] == null) continue;
+                    try { ValidatePreviewDay((Direction)index, day, ReadDay(pages, (Direction)index, day)); }
+                    catch (TimetableConflict conflict) { return conflict.Message; }
+                    catch (ArgumentException) { }
+                }
+            }
+            return String.Empty;
         }
 
         internal void SelectPeriod(int direction, int index)
@@ -538,7 +552,6 @@ namespace CIM2.Bus
             if (closing || legacyMode || removeConfirmation != null) return;
             int action = (int)value;
             CloseTrain();
-            ClosePreview();
             CapturePage();
             TimetablePage page = pages[action / 4, group];
             status.text = String.Empty;
@@ -571,8 +584,6 @@ namespace CIM2.Bus
             const int bodyTop = 65;
             const int bodyToButtons = 14;
             const int buttonHeight = 24;
-            Vector3 bodyScale = body.transform.localScale;
-            body.transform.localScale = new Vector3(bodyScale.x * 1.125f, bodyScale.y * 1.125f, bodyScale.z);
             body.pivot = UIWidget.Pivot.TopLeft;
             body.lineWidth = width - 2 * bodyInset;
             body.multiLine = true;
@@ -661,7 +672,7 @@ namespace CIM2.Bus
             if (legacyMode || removeConfirmation != null || group == selection) return;
             CloseTrain();
             CapturePage();
-            DraftChanged();
+            status.text = String.Empty;
             group = selection;
             LoadPage(true);
         }
@@ -679,7 +690,7 @@ namespace CIM2.Bus
             if (closing || binding.OpenLegacy == null) return;
             CloseTrain();
             CapturePage();
-            try { binding.OpenLegacy(); }
+            try { binding.OpenLegacy(); ClosePreview(); }
             catch (ArgumentException error) { status.text = error.Message; }
         }
 
@@ -781,10 +792,10 @@ namespace CIM2.Bus
         {
             if (updating || status == null) return;
             status.text = String.Empty;
-            ClosePreview();
             CapturePage();
             RefreshCounts();
             LayoutPeriods();
+            RefreshPreview(false);
         }
 
         internal void BoundaryChanged(BusTimetablePeriodInput selection, int field)
@@ -842,6 +853,12 @@ namespace CIM2.Bus
         {
             if (legacyMode) return;
             CapturePage();
+            RefreshPreview(true);
+        }
+
+        private void RefreshPreview(bool open)
+        {
+            if ((!open && preview == null) || closing || legacyMode) return;
             try
             {
                 int day = GroupDays[group];
@@ -849,7 +866,7 @@ namespace CIM2.Bus
                 ValidatePreviewDay(Direction.Down, day, down);
                 int next = Calendar.NextDay(day);
                 DaySchedule nextDown = ReadDay(pages, Direction.Down, next);
-                Departure[] downDepartures = Calendar.ExpandDay(down, nextDown);
+                Departure[] downDepartures = PreviewDepartures(Direction.Down, day, down, nextDown);
                 Departure[] upDepartures = null;
                 status.text = String.Empty;
                 if (binding.DualDispatch)
@@ -857,41 +874,70 @@ namespace CIM2.Bus
                     DaySchedule up = ReadDay(pages, Direction.Up, day);
                     ValidatePreviewDay(Direction.Up, day, up);
                     DaySchedule nextUp = ReadDay(pages, Direction.Up, next);
-                    upDepartures = Calendar.ExpandDay(up, nextUp);
-                    status.text = BalanceMessage(day, down, up, nextDown, nextUp);
+                    upDepartures = PreviewDepartures(Direction.Up, day, up, nextUp);
                 }
-                ClosePreview();
                 string label = GroupNames[group];
                 if (group == 0)
                     label = SameWeekdayDepartures(downDepartures, upDepartures) ? label : "周一（周一至周四预览）";
                 string displayName = binding.EditingTemplate ? templateNameText : binding.LineName;
-                preview = BusTimetablePreview.Open(prefab, transform, BusTimetablePreview.BuildTitle(displayName, label),
-                    downDepartures, upDepartures);
-                preview.Editor = this;
-                // The native frame is translucent. Hide the editor contents while
-                // retaining its modal registration and draft.
-                foreach (Transform child in transform)
-                    if (child.gameObject.activeSelf) hiddenByPreview.Add(child.gameObject);
-                foreach (GameObject child in hiddenByPreview) child.SetActive(false);
-                window.collider.enabled = false;
+                string title = BusTimetablePreview.BuildTitle(displayName, label);
+                if (preview == null)
+                {
+                    preview = BusTimetablePreview.Open(prefab, transform, title, downDepartures, upDepartures);
+                    preview.Editor = this;
+                    Transform cover = transform.Find("Cover");
+                    if (cover != null && cover.gameObject.activeSelf)
+                    {
+                        previewEditorCover = cover.gameObject;
+                        previewEditorCover.SetActive(false);
+                    }
+                }
+                else preview.ShowSchedule(title, downDepartures, upDepartures);
+                if (open) preview.Focus();
             }
-            catch (ArgumentException error) { status.text = error.Message; }
+            catch (TimetableConflict error)
+            {
+                imbalance.text = error.Message;
+                if (preview != null) preview.ShowError(error.Message);
+                LayoutPeriods();
+            }
+            catch (ArgumentException error)
+            {
+                status.text = error.Message;
+                if (preview != null) preview.ShowError(error.Message);
+            }
         }
 
         private void ValidatePreviewDay(Direction direction, int day, DaySchedule current)
         {
             int previous = (day + Calendar.DaysPerWeek - 1) % Calendar.DaysPerWeek;
             int next = (day + 1) % Calendar.DaysPerWeek;
-            Calendar.ValidateServiceDayChange(current, ReadDay(pages, direction, next));
+            DaySchedule nextDay = ReadDay(pages, direction, next);
+            Calendar.ExpandDay(current, nextDay);
             Calendar.ValidateServiceDayChange(ReadDay(pages, direction, previous), current);
+            try { Calendar.ValidateServiceDayChange(current, nextDay); }
+            catch (TimetableConflict error)
+            {
+                if (error.Message == TimetableConflict.PreviousDay) throw new TimetableConflict(TimetableConflict.FollowingDay);
+                throw;
+            }
+        }
+
+        private Departure[] PreviewDepartures(Direction direction, int day, DaySchedule current, DaySchedule next)
+        {
+            int previous = (day + Calendar.DaysPerWeek - 1) % Calendar.DaysPerWeek;
+            return BusTimetablePreview.OrderByDisplayDate(ReadDay(pages, direction, previous), current, next);
         }
 
         private bool SameWeekdayDepartures(Departure[] down, Departure[] up)
         {
             for (int day = 2; day <= 4; day++)
             {
-                if (!SameDepartureTimes(down, ExpandPageDay(pages, Direction.Down, day))) return false;
-                if (up != null && !SameDepartureTimes(up, ExpandPageDay(pages, Direction.Up, day))) return false;
+                int next = Calendar.NextDay(day);
+                if (!SameDepartureTimes(down, PreviewDepartures(Direction.Down, day,
+                    ReadDay(pages, Direction.Down, day), ReadDay(pages, Direction.Down, next)))) return false;
+                if (up != null && !SameDepartureTimes(up, PreviewDepartures(Direction.Up, day,
+                    ReadDay(pages, Direction.Up, day), ReadDay(pages, Direction.Up, next)))) return false;
             }
             return true;
         }
@@ -950,6 +996,12 @@ namespace CIM2.Bus
                 string error = binding.Apply(MakeDraft(pages, legacyMode));
                 if (String.IsNullOrEmpty(error)) Close();
                 else status.text = error;
+            }
+            catch (TimetableConflict error)
+            {
+                status.text = String.Empty;
+                imbalance.text = error.Message;
+                LayoutPeriods();
             }
             catch (ArgumentException error) { status.text = error.Message; }
         }
@@ -1104,6 +1156,7 @@ namespace CIM2.Bus
                         return error;
                     }
                 });
+            ClosePreview();
             gameObject.SetActive(false);
         }
 
@@ -1162,11 +1215,18 @@ namespace CIM2.Bus
         {
             CloseTrain();
             TimetablePage[,] imported = CreatePages(source.Down, source.Up);
+            if (copied)
+            {
+                CapturePage();
+                var updated = (TimetablePage[,])pages.Clone();
+                updated[0, group] = imported[0, group];
+                updated[1, group] = imported[1, group];
+                imported = updated;
+            }
             MakeDraft(imported, false);
             pages = imported;
-            ClosePreview();
-            LoadPage(true);
             status.text = String.Empty;
+            LoadPage(true);
         }
 
         private sealed class DirectionControls

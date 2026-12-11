@@ -12,9 +12,14 @@ namespace CIM2.Bus
         private const int RowHeight = 22;
         private const int FrameHeight = 98;
         private const int CellWidth = 360;
+        private const int MinuteOffset = 58;
         private readonly List<PreviewColumn> columns = new List<PreviewColumn>();
+        private readonly List<GameObject> generated = new List<GameObject>();
+        private TimetableDialog prefab, window;
+        private UILabel errorLabel;
         private int visibleRows;
         private int windowHeight;
+        private int windowWidth, columnWidth;
         private int tokenWidth;
         private bool closing;
         internal BusTimetableWindow Editor;
@@ -24,6 +29,8 @@ namespace CIM2.Bus
             internal string[][] Text;
             internal TimetableHour[] Cells;
             internal UILabel[][] Minutes;
+            internal UILabel Count;
+            internal string Caption;
             internal ScrollBar Scroll;
             internal Transform Content;
             internal int Overflow;
@@ -38,7 +45,17 @@ namespace CIM2.Bus
             try
             {
                 var preview = (BusTimetablePreview)window.gameObject.AddComponent(typeof(BusTimetablePreview));
-                preview.Build(prefab, window, caption, down, up);
+                preview.prefab = prefab;
+                preview.window = window;
+                window.gameObject.name = "Bus Timetable Preview";
+                Transform cover = window.transform.Find("Cover");
+                if (cover != null) cover.gameObject.SetActive(false);
+                preview.ShowSchedule(caption, down, up);
+                float width = NativeTimetableControls.LogicalViewport(owner).x;
+                float editorX = -Math.Max(0, width - 790 - 30) / 2;
+                float previewX = Math.Max(0, width - preview.windowWidth - 30) / 2;
+                NativeTimetableControls.Move(owner, editorX, owner.localPosition.y);
+                NativeTimetableControls.Move(preview.transform, previewX, 0);
                 return preview;
             }
             catch
@@ -49,29 +66,45 @@ namespace CIM2.Bus
             }
         }
 
-        private void Build(TimetableDialog prefab, TimetableDialog window, string caption, Departure[] down, Departure[] up)
+        internal void ShowSchedule(string caption, Departure[] down, Departure[] up)
         {
-            gameObject.name = "Bus Timetable Preview";
             bool dual = up != null;
             int capacity = dual ? 10 : 25;
-            tokenWidth = HasSeconds(down) || (dual && HasSeconds(up)) ? 44 : 28;
-            UIRoot root = null;
-            for (Transform parent = transform; parent != null && root == null; parent = parent.parent)
-                root = (UIRoot)parent.GetComponent(typeof(UIRoot));
-            int logicalHeight = root == null || root.automatic ? Screen.height : root.manualHeight;
-            int logicalWidth = logicalHeight * Screen.width / Math.Max(1, Screen.height);
-            int width = Math.Min(60 + capacity * tokenWidth,
-                Math.Max(200, (logicalWidth - (dual ? 56 : 36)) / (dual ? 2 : 1)));
-            capacity = Math.Max(1, Math.Min(capacity, (width - 60) / tokenWidth));
+            int token = HasSeconds(down) || (dual && HasSeconds(up)) ? 44 : 28;
+            Vector2 viewport = NativeTimetableControls.LogicalViewport(transform);
+            int available = Math.Max(300, (int)viewport.x - 830);
+            int frameMargin = dual ? 30 : 20;
+            int width = Math.Min(76 + capacity * token, (available - frameMargin) / (dual ? 2 : 1));
+            capacity = Math.Max(1, Math.Min(capacity, (width - 76) / token));
             string[][] downRows = BuildPreviewHourRows(down, capacity);
             string[][] upRows = dual ? BuildPreviewHourRows(up, capacity) : null;
             int count = dual ? Math.Max(downRows.Length, upRows.Length) : downRows.Length;
-            visibleRows = VisiblePreviewRows(count, logicalHeight);
+            int rows = VisiblePreviewRows(count, (int)viewport.y);
+            if (errorLabel != null) errorLabel.gameObject.SetActive(false);
+            if (rows == visibleRows && width == columnWidth && token == tokenWidth && columns.Count == (dual ? 2 : 1))
+            {
+                NativeTimetableControls.SetText(window.m_titleLabel, caption);
+                UpdateColumn(columns[0], downRows, down.Length);
+                if (dual) UpdateColumn(columns[1], upRows, up.Length);
+                RefreshRows();
+                return;
+            }
+            foreach (GameObject control in generated)
+            {
+                control.SetActive(false);
+                Object.Destroy(control);
+            }
+            generated.Clear();
+            errorLabel = null;
+            columns.Clear();
+            visibleRows = rows;
+            columnWidth = width;
+            tokenWidth = token;
             windowHeight = visibleRows * RowHeight + FrameHeight;
-            int windowWidth = Math.Max(480, dual ? 2 * width + 30 : width + 20);
-            NativeTimetableControls.Frame(window, windowWidth, windowHeight, caption, "OnBusPreviewClose");
-            // Center vertically so a tall preview does not inherit the editor's drag offset.
-            NativeTimetableControls.Move(transform, 0, 0);
+            windowWidth = (dual ? 2 : 1) * width + frameMargin;
+            NativeTimetableControls.Frame(window, windowWidth, windowHeight, caption, "OnBusPreviewClose", false);
+            var nativeChildren = new List<GameObject>();
+            foreach (Transform child in transform) nativeChildren.Add(child.gameObject);
             if (!dual) BuildColumn(prefab, window, downRows, down.Length, 0, width, capacity, "总班次");
             else
             {
@@ -80,8 +113,46 @@ namespace CIM2.Bus
                 BuildColumn(prefab, window, upRows, up.Length, center, width, capacity, "上行　总班次");
             }
             NativeTimetableControls.Push(prefab, transform, windowWidth / 2 - 80, -windowHeight / 2 + 23, 130, "关闭", gameObject, "OnBusPreviewClose", null);
+            foreach (Transform child in transform)
+                if (!nativeChildren.Contains(child.gameObject)) generated.Add(child.gameObject);
             NativeTimetableControls.PrioritizeDialogHits(window.transform);
             RefreshRows();
+        }
+
+        internal void Focus() { window.BringToFront(false); }
+
+        internal void ShowError(string message)
+        {
+            foreach (PreviewColumn column in columns)
+            {
+                column.Count.gameObject.SetActive(false);
+                column.Scroll.gameObject.SetActive(false);
+                column.Scroll.m_scrollArea.collider.enabled = false;
+                foreach (TimetableHour cell in column.Cells) cell.gameObject.SetActive(false);
+            }
+            if (errorLabel == null)
+            {
+                errorLabel = NativeTimetableControls.Label(prefab.m_titleLabel, transform,
+                    -windowWidth / 2 + 12, windowHeight / 2 - 44, message);
+                errorLabel.multiLine = true;
+                errorLabel.lineWidth = windowWidth - 24;
+                generated.Add(errorLabel.gameObject);
+            }
+            NativeTimetableControls.SetText(errorLabel, message);
+            errorLabel.gameObject.SetActive(true);
+        }
+
+        private void UpdateColumn(PreviewColumn column, string[][] rows, int departures)
+        {
+            column.Count.gameObject.SetActive(true);
+            column.Count.text = column.Caption + "　" + departures + " 班";
+            column.Text = rows;
+            column.First = -1;
+            NativeTimetableControls.ResizeScrollContent(column.Scroll, visibleRows * RowHeight,
+                Math.Max(visibleRows, rows.Length) * RowHeight, false);
+            column.Overflow = Math.Max(0, rows.Length - visibleRows) * RowHeight;
+            column.Scroll.gameObject.SetActive(column.Overflow != 0);
+            column.Scroll.m_scrollArea.collider.enabled = column.Overflow != 0;
         }
 
         internal static int VisiblePreviewRows(int count, int logicalHeight)
@@ -97,9 +168,10 @@ namespace CIM2.Bus
         private void BuildColumn(TimetableDialog prefab, TimetableDialog window, string[][] rows,
             int departures, float x, int width, int minuteColumns, string caption)
         {
-            NativeTimetableControls.Label(prefab.m_titleLabel, transform, x - width / 2, windowHeight / 2 - 36,
-                caption + "　" + departures + " 班");
             var column = new PreviewColumn();
+            column.Caption = caption;
+            column.Count = NativeTimetableControls.Label(prefab.m_titleLabel, transform, x - width / 2, windowHeight / 2 - 36,
+                caption + "　" + departures + " 班");
             column.Text = rows;
             column.Minutes = new UILabel[visibleRows][];
             GameObject[] cells = NativeTimetableControls.PreviewRows(prefab, window, x - 7, -4, width - 14, RowHeight, visibleRows);
@@ -109,16 +181,16 @@ namespace CIM2.Bus
                 var hour = (TimetableHour)cells[i].GetComponent(typeof(TimetableHour));
                 column.Cells[i] = hour;
                 hour.m_label1.transform.localPosition = new Vector3(-width / 2 + 12, 0, 0);
-                hour.m_label2.transform.localPosition = new Vector3(-width / 2 + 40, 0, 0);
+                hour.m_label2.transform.localPosition = new Vector3(-width / 2 + MinuteOffset, 0, 0);
                 hour.m_label1.pivot = hour.m_label2.pivot = UIWidget.Pivot.Left;
                 hour.m_label1.multiLine = false;
                 ApplyDepartureAppearance(hour.m_label2, window.m_titleLabel.color);
-                hour.m_label1.lineWidth = 26;
+                hour.m_label1.lineWidth = MinuteOffset - 14;
                 column.Minutes[i] = new UILabel[minuteColumns];
                 for (int minute = 0; minute < minuteColumns; minute++)
                 {
                     UILabel label = minute == 0 ? hour.m_label2 : NativeTimetableControls.Label(hour.m_label2,
-                        hour.transform, -width / 2 + 40 + minute * tokenWidth, 0, String.Empty);
+                        hour.transform, -width / 2 + MinuteOffset + minute * tokenWidth, 0, String.Empty);
                     label.pivot = UIWidget.Pivot.Left;
                     label.lineWidth = tokenWidth - 2;
                     column.Minutes[i][minute] = label;
@@ -137,7 +209,10 @@ namespace CIM2.Bus
             columns.Add(column);
         }
 
-        private void Update() { RefreshRows(); }
+        private void Update()
+        {
+            if (errorLabel == null || !errorLabel.gameObject.activeSelf) RefreshRows();
+        }
 
         private void RefreshRows()
         {
@@ -188,6 +263,18 @@ namespace CIM2.Bus
             return result.ToArray();
         }
 
+        internal static Departure[] OrderByDisplayDate(DaySchedule previous, DaySchedule current, DaySchedule next)
+        {
+            var departures = new List<Departure>();
+            foreach (Departure earlier in Calendar.ExpandDay(previous, current))
+                if (earlier.Ticks >= Calendar.TicksPerDay)
+                    departures.Add(new Departure(current, earlier.Ticks - Calendar.TicksPerDay, earlier.PeriodIndex,
+                        earlier.PreferSize, earlier.TrainConfiguration, earlier.LegacyTableIndex));
+            departures.AddRange(Calendar.ExpandDay(current, next));
+            departures.Sort(Calendar.CompareDepartures);
+            return departures.ToArray();
+        }
+
         internal static string[][] BuildHourRows(Departure[] departures, int maxColumns)
         {
             var result = new List<string[]>();
@@ -210,7 +297,7 @@ namespace CIM2.Bus
                     usedColumns = 0;
                     hourLabel = String.Empty;
                 }
-                if (changed) hourLabel = clock.ToString("HH", CultureInfo.InvariantCulture);
+                if (changed) hourLabel = (hour >= 24 ? "次日" : String.Empty) + clock.ToString("HH", CultureInfo.InvariantCulture);
                 if (minutes.Length > 0) minutes.Append("  ");
                 minutes.Append(token);
                 usedColumns++;
@@ -250,7 +337,7 @@ namespace CIM2.Bus
         private void RestoreEditor()
         {
             if (Editor == null) return;
-            Editor.RestorePreviewRows();
+            Editor.PreviewClosed(this);
             Editor = null;
         }
     }
@@ -283,7 +370,7 @@ namespace CIM2.Bus
             return clone;
         }
 
-        internal static void Frame(TimetableDialog window, int width, int height, string title, string closeMessage)
+        internal static void Frame(TimetableDialog window, int width, int height, string title, string closeMessage, bool bringToFront)
         {
             Transform root = window.transform;
             Transform close = root.Find("Close Button");
@@ -303,7 +390,7 @@ namespace CIM2.Bus
             window.m_titleLabel.lineWidth = width - 44;
             window.m_titleLabel.multiLine = false;
             Bind((Button)close.GetComponent(typeof(Button)), window.gameObject, closeMessage, null);
-            window.BringToFront(false);
+            if (bringToFront) window.BringToFront(false);
         }
 
         internal static void ResizeFrame(TimetableDialog window, int width, int height)

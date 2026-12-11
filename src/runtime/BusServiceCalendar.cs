@@ -438,6 +438,15 @@ namespace CIM2.Bus
         public bool IsBalanced { get { return DownCount == UpCount; } }
     }
 
+    internal sealed class TimetableConflict : ArgumentException
+    {
+        internal const string SameDay = "本线路当日时刻表存在重叠时段，请检查时刻表设置！";
+        internal const string PreviousDay = "本线路当日时刻表与前日存在重叠时段，请检查时刻表设置！";
+        internal const string FollowingDay = "本线路当日跨日时段与次日时刻表重叠，请检查时刻表设置！";
+
+        internal TimetableConflict(string message) : base(message) { }
+    }
+
     public static class Calendar
     {
         public const int DaysPerWeek = 7;
@@ -530,7 +539,7 @@ namespace CIM2.Bus
                 Departure following = departures[index];
                 if (previous.Ticks == following.Ticks && (previous.LegacyTableIndex < 0
                     || previous.LegacyTableIndex == following.LegacyTableIndex))
-                    throw new ArgumentException("Service periods schedule the same departure more than once.", "day");
+                    throw new TimetableConflict(TimetableConflict.SameDay);
             }
             return departures.ToArray();
         }
@@ -563,7 +572,7 @@ namespace CIM2.Bus
                         || (first > later.Start && first < later.End)
                         || (DepartsAt(previous, current, earlier.Period, first + TicksPerDay)
                             && DepartsAt(current, null, later.Period, first)))
-                        throw new ArgumentException("本线路当日时刻表与前日存在重叠时段，请检查时刻表设置！");
+                        throw new TimetableConflict(TimetableConflict.PreviousDay);
                 }
             }
         }
@@ -654,7 +663,7 @@ namespace CIM2.Bus
                 if (other.ImportedRows != null) continue;
                 if (period.StartTicks == other.StartTicks
                     || (period.StartTicks < other.EndTicks && other.StartTicks < period.EndTicks))
-                    throw new ArgumentException("Active service periods overlap within the operating day.", "day");
+                    throw new TimetableConflict(TimetableConflict.SameDay);
             }
             if (!sharedEnd && next != null && period.EndTicks >= TicksPerDay && period.StartTicks != period.EndTicks)
                 for (int i = 0; i < next.PeriodCount; i++)

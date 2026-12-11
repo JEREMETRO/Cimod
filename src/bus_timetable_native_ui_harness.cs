@@ -66,9 +66,16 @@ internal static class BusTimetableNativeUiHarness
         string[][] hourRows = BusTimetablePreview.BuildHourRows(Calendar.ExpandDay(previewDay), 3);
         Check(hourRows.Length == 3 && hourRows[0][0] == "06" && hourRows[0][1] == "00L  26M  34S"
             && hourRows[1][0] == "07" && hourRows[1][1] == "00"
-            && hourRows[2][0] == "00" && hourRows[2][1] == "04L", "Hourly preview grouping, fleet suffix, or overnight order changed.");
+            && hourRows[2][0] == "次日00" && hourRows[2][1] == "04L", "Hourly preview grouping, fleet suffix, or overnight order changed.");
         hourRows = BusTimetablePreview.BuildHourRows(Calendar.ExpandDay(previewDay), 2);
         Check(hourRows[1][0] == "" && hourRows[1][1] == "34S", "Wrapped hour rows must not repeat the hour.");
+        var previousDay = new DaySchedule(Direction.Down, 6, new[] { ServicePeriod.Single(1451 * Calendar.TicksPerMinute) });
+        var nextDay = new DaySchedule(Direction.Down, 1, new[] { ServicePeriod.Single(420 * Calendar.TicksPerMinute) });
+        var calendarRows = BusTimetablePreview.BuildPreviewHourRows(
+            BusTimetablePreview.OrderByDisplayDate(previousDay, previewDay, nextDay), 10);
+        Check(calendarRows[0][0] == "00" && calendarRows[0][1] == "11" && calendarRows[7][1] == "00"
+            && calendarRows[24][0] == "次日00" && calendarRows[24][1] == "04L",
+            "Only genuine next-date departures belong after the 23:00 section.");
         int[] weekday = {20,10,15,20,20,15,10,15,20};
         int[] weekend = {30,20,20,15,15,15,15,20,30};
         for (int day = 0; day < 7; day++) {
@@ -398,6 +405,14 @@ internal static class BusTimetableNativeUiHarness
             catch (TargetInvocationException error) { message = error.InnerException.Message; }
             Check(message == errors[i], "Apply must reject the draft with the requested message: " + message);
         }
+        week[0] = new ServicePeriod[0];
+        for (int day = 1; day <= 4; day++) week[day] = new[] {
+            ServicePeriod.Single(360 * Calendar.TicksPerMinute), ServicePeriod.Single(360 * Calendar.TicksPerMinute) };
+        pages = createPages.Invoke(null, new object[] { week, null });
+        string overlap = null;
+        try { makeDraft.Invoke(editor, new[] { pages, (object)false }); }
+        catch (TargetInvocationException error) { overlap = error.InnerException.Message; }
+        Check(overlap == TimetableConflict.SameDay, "Duplicate departure errors must appear in Chinese without parameter names.");
     }
 
     private static void CheckConfirmationLayout()

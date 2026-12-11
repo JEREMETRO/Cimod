@@ -9,6 +9,7 @@ RELEASED_CONTRACT = 'd31bf82f15f3836786effc6a8b731e694a914aaa361559d943ea41d7082
 FIRST_HOTFIX_CONTRACTS = (
     '4da920de5992b1f0750427d4fdf1c940c360783b7cdfaece9493d4934e17a5f2',  # Standalone bus
     '1c3c2a3287d80e1d6a416c3538c5ed37926e0c90ddc1d70764bccf3027b31bcf',  # Bus with Arrival
+    '9fcb91a2b706a180758a075b6f77e3012818d047f977e1f89b4790a1d7d4285d',  # Published 0.3.4 layout hotfix
 )
 TARGETS=(('TimetableDialog','CreateInstance',2),('TimetableDialog','OnOK',0),('TimetableDialog','OnCopyTimetable',0),
          ('TimetableDialog','OnCustomizeOK',1),('TimetableDialog','OnCustomizeCancel',0),
