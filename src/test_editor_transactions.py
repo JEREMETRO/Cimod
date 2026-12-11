@@ -60,6 +60,22 @@ class TransactionTests(unittest.TestCase):
         self.assertFalse(result.changed)
         self.assertFalse((self.folder / 'backups').exists())
 
+    def test_repair_rebuilds_an_unreadable_dll_from_the_last_saved_settings(self):
+        desired = self.snapshot.values['transit.group_penalty'] + 1
+        session = self.draft('transit.group_penalty', str(desired))
+        result = self.service.save(self.snapshot, session.validate(SaveScope.ALL_CHANGES), SaveScope.ALL_CHANGES)
+        saved = json.loads(self.sidecar.read_text(encoding='utf-8'))
+        self.assertEqual(saved['editor_settings']['transit.group_penalty'], desired)
+        self.target.write_bytes(b'damaged file')
+        damaged_pair = self.pair()
+        with self.assertRaises(OperationError) as caught:
+            self.service.inspect(self.target)
+        self.assertEqual(caught.exception.code, 'inspect_failed')
+        repaired = self.service.repair(self.target)
+        self.assertEqual(repaired.snapshot.values['transit.group_penalty'], result.snapshot.values['transit.group_penalty'])
+        self.assertEqual(repaired.backup.backup_path.read_bytes(), damaged_pair[0])
+        self.assertEqual(repaired.backup.sidecar_backup_path.read_bytes(), damaged_pair[1])
+
     def test_external_sidecar_change_is_rejected(self):
         session = self.draft('fixes.map_recovery', True)
         self.sidecar.write_text('{}', encoding='utf-8')

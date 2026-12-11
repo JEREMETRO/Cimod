@@ -47,7 +47,7 @@ def read_bus_timetable(editor):
         return inspect(assembly.MainModule)
 
 
-def prepare_inspection(editor):
+def prepare_inspection(editor, *, recovery=False):
     """Return real switch state and expose the validated pre-bus image to readers."""
     editor._bus_timetable_requires_upgrade = False
     if not _has_markers(editor):
@@ -55,7 +55,16 @@ def prepare_inspection(editor):
     from bus_timetable_patch import inspect_version, _native_view_unchecked
     with _read_assembly(editor) as assembly:
         module = assembly.MainModule
-        version = inspect_version(module)
+        try:
+            version = inspect_version(module)
+        except RuntimeError as error:
+            # Recovery reads settings from a disposable image only. The
+            # original timetable code is never copied to the rebuilt DLL.
+            if (not recovery or editor.trust_kind != 'sidecar'
+                    or editor.sidecar_meta.get('bus_timetable', {}).get('enabled') is not True
+                    or str(error) != 'Bus timetable native/runtime contract changed'):
+                raise
+            version = 'previous'
         if version is None:
             return False
         editor._bus_timetable_requires_upgrade = version != 'current'

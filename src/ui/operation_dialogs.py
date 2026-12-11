@@ -157,6 +157,15 @@ def confirm_restore(parent, snapshot, backup) -> bool:
     return dialog.exec() == QDialog.DialogCode.Accepted
 
 
+def confirm_file_repair(parent, target: Path) -> bool:
+    dialog = TextDialog(parent, '识别失败，是否尝试修复游戏文件？',
+                        [str(target), '将根据上次保存的配置尝试重建 DLL。重建通过验证后才会替换，并保留修复前的文件。'],
+                        QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+    dialog.buttons.button(QDialogButtonBox.StandardButton.Ok).setText('尝试修复')
+    dialog.buttons.button(QDialogButtonBox.StandardButton.Cancel).setDefault(True)
+    return dialog.exec() == QDialog.DialogCode.Accepted
+
+
 def resolve_unsaved(parent, session) -> str:
     active, held = len(session.active_dirty_keys), len(session.held_dirty_keys)
     lines = [f'{active}项未保存更改。']

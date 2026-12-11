@@ -13,7 +13,7 @@ from PySide6.QtCore import QObject, QThread, Qt, Signal, Slot
 from application.editor_service import EditorService, OperationError
 
 logger = logging.getLogger(__name__)
-KINDS = frozenset({'inspect', 'find_backup', 'save', 'restore'})
+KINDS = frozenset({'inspect', 'find_backup', 'save', 'restore', 'repair'})
 
 
 @dataclass(frozen=True)

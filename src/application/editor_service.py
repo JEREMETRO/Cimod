@@ -16,7 +16,8 @@ from assembly_editor import AssemblyEditor
 import file_storage
 from model_settings import (ACTIVITY_PROBABILITY_DEFAULTS, CHAIN_DAY_TYPES,
                             CHAIN_TEMPLATES, EXPECTED_ASSEMBLY_SHA256, GROUPS, PLAN_DEFAULTS)
-from application.settings_schema import EditorSnapshot, FileIdentity, SaveScope, ValidatedChanges
+from application.settings_schema import (EditorSnapshot, FIELDS, FileIdentity, SaveScope, ValidatedChanges,
+                                         format_value, validate_draft)
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,15 @@ class SaveResult:
 
 def _sidecar(path: Path) -> Path:
     return path.with_suffix(path.suffix + '.cim2mod.json')
+
+
+def _remember_editor_settings(work: Path, values: dict) -> None:
+    sidecar = _sidecar(work)
+    meta = json.loads(sidecar.read_text(encoding='utf-8')) if sidecar.is_file() else {}
+    meta['base_sha256'] = EXPECTED_ASSEMBLY_SHA256
+    meta['modified_sha256'] = file_storage.sha256(work)
+    meta['editor_settings'] = {key: values[key] for key in FIELDS if key in values}
+    sidecar.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding='utf-8')
 
 
 def _identity(path: Path) -> FileIdentity:
@@ -141,13 +151,20 @@ class EditorService:
         values['hidpi.requires_upgrade'] = bool(values.get('hidpi.managed_requires_upgrade')) or dpi_upgrade
 
     def inspect(self, path: Path) -> EditorSnapshot:
+        return self._inspect(path)
+
+    def _inspect(self, path: Path, *, recover_timetable=False) -> EditorSnapshot:
         path = Path(path).resolve()
         try:
             identity = _identity(path)
             editor = AssemblyEditor(path)
             try:
                 from application.simulation_context import prepare_inspection
-                bus_timetable_enabled = editor.prepare_bus_timetable_inspection()
+                if recover_timetable:
+                    from bus_timetable_editor import prepare_inspection as prepare_bus
+                    bus_timetable_enabled = prepare_bus(editor, recovery=True)
+                else:
+                    bus_timetable_enabled = editor.prepare_bus_timetable_inspection()
                 simulation_enabled = prepare_inspection(editor)
                 from managed_inspection import runtime_inspection
                 with runtime_inspection(editor):
@@ -338,6 +355,10 @@ class EditorService:
                 if ('simulation.enabled' in dirty and values.get('simulation.requires_upgrade') is True
                         and staged.values.get('simulation.requires_upgrade') is not False):
                     raise RuntimeError('修复安装校验失败。')
+                saved_values = dict(staged.values)
+                if native_plan is not None:
+                    saved_values['simulation.x64_enabled'] = native_plan.expected_enabled
+                _remember_editor_settings(work, saved_values)
                 self._check_identity(snapshot.identity)
                 committing = True
                 staged_sidecar = _sidecar(work) if _sidecar(work).exists() else None
@@ -611,3 +632,60 @@ class EditorService:
             raise
         except Exception as exc:
             raise self._error('restore_failed', exc, getattr(exc, 'file_state', 'unchanged'), backup) from exc
+
+    def repair(self, path: Path) -> SaveResult:
+        path = Path(path).resolve()
+        try:
+            identity = _identity(path)
+            config = _sidecar(path)
+            if not config.is_file():
+                raise ValueError('找不到上次保存的配置文件，无法恢复原有设置。')
+            meta = json.loads(config.read_text(encoding='utf-8'))
+            if not isinstance(meta, dict) or meta.get('base_sha256') != EXPECTED_ASSEMBLY_SHA256:
+                raise ValueError('上次保存的配置与此游戏版本不匹配。')
+            previous = meta.get('editor_settings')
+            if not isinstance(previous, dict):
+                previous = self._inspect(path, recover_timetable=True).values
+            pristine = self.backup_root / f'{path.name}.{EXPECTED_ASSEMBLY_SHA256[:16]}.bak'
+            backup = self.find_backup(identity)
+            if backup is not None and backup.dll_sha256 == EXPECTED_ASSEMBLY_SHA256:
+                pristine = backup.backup_path
+            if not pristine.is_file() or file_storage.sha256(pristine) != EXPECTED_ASSEMBLY_SHA256:
+                raise ValueError('找不到可用于重建的原版 DLL 备份，已保留当前文件和配置。')
+            with _staging_directory(path, '.cim2mod.repair.') as folder:
+                work = folder / path.name
+                shutil.copy2(pristine, work)
+                clean = self.inspect(work)
+                raw = {key: format_value(key, previous[key]) for key in FIELDS if key in previous
+                       and key != 'simulation.x64_enabled' and previous[key] is not None}
+                changes = validate_draft(clean, raw, True, SaveScope.ALL_CHANGES)
+                if not isinstance(changes, ValidatedChanges):
+                    raise ValueError('上次保存的设置无法恢复：' + changes[0].message)
+                self._apply(work, changes.values, changes.dirty_keys, changes.include_daily_plan)
+                staged = self.inspect(work)
+                for key in changes.dirty_keys:
+                    if changes.values[key] != staged.values.get(key):
+                        raise ValueError('修复暂存文件的设置未通过验证：' + FIELDS[key].label)
+                _remember_editor_settings(work, dict(staged.values, **{
+                    'simulation.x64_enabled': self._runtime_manager(path).inspect()}))
+                self._check_identity(identity)
+                # Keep the exact pre-repair pair separately from the clean baseline.
+                recovery_root = self.backup_root / 'before-repair'
+                recovery_root.mkdir(parents=True, exist_ok=True)
+                recovery = Path(tempfile.mkdtemp(prefix='assembly-', dir=recovery_root)) / path.name
+                shutil.copy2(path, recovery)
+                shutil.copy2(config, _sidecar(recovery))
+                if (file_storage.sha256(recovery) != identity.dll_sha256 or
+                        file_storage.sha256(_sidecar(recovery)) != identity.sidecar_sha256):
+                    raise OperationError('external_change', '游戏文件或配置已被外部改动。')
+                self._check_identity(identity)
+                original = EditorSnapshot(identity, previous, meta, 'recovery')
+                reference = BackupRef(path, recovery, _sidecar(recovery), None, identity.dll_sha256)
+                repaired = self._commit_pair_and_read(original, work, _sidecar(work), reference)
+                return SaveResult(repaired, SaveScope.ALL_CHANGES, True, reference)
+        except OperationError as error:
+            if error.code != 'inspect_failed':
+                raise
+            raise self._error('repair_failed', RuntimeError('未能完整读取上一轮保存的配置：' + error.message)) from error
+        except Exception as error:
+            raise self._error('repair_failed', error, getattr(error, 'file_state', 'unchanged')) from error

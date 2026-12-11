@@ -221,7 +221,7 @@ class ModifierWindow(QMainWindow):
         self.refresh_state(message)
 
     def _editing_is_locked(self) -> bool:
-        return self._closing or (self._pending is not None and self._pending['kind'] in ('inspect', 'restore'))
+        return self._closing or (self._pending is not None and self._pending['kind'] in ('inspect', 'restore', 'repair'))
 
     def refresh_state(self, message: str = '') -> None:
         valid = self.session is not None
@@ -310,7 +310,8 @@ class ModifierWindow(QMainWindow):
             return False
         self._pending = {'id': request_id, 'kind': kind, 'generation': self._generation,
                          'target': target, 'session': self.session}
-        message = copy.READING if kind == 'inspect' else '正在查找备份…' if kind == 'find_backup' else '正在恢复备份…' if kind == 'restore' else copy.SAVING
+        message = {'inspect': copy.READING, 'find_backup': '正在查找备份…', 'restore': '正在恢复备份…',
+                   'repair': '正在根据上次保存的配置修复游戏文件…'}.get(kind, copy.SAVING)
         self.set_busy(True, message)
         return True
 
@@ -417,6 +418,10 @@ class ModifierWindow(QMainWindow):
         elif kind == 'restore':
             self.set_session(EditorSession(result.snapshot))
             self.refresh_state(copy.RESTORED)
+        elif kind == 'repair':
+            self.set_session(EditorSession(result.snapshot))
+            self.refresh_state('已按上次保存的设置修复游戏文件。')
+            self.state_label.setToolTip(str(result.backup.backup_path))
         action, self._after_save = self._after_save, None
         if self._deferred_action is not None:
             action, self._deferred_action = self._deferred_action, None
@@ -451,6 +456,10 @@ class ModifierWindow(QMainWindow):
         self._after_save = None
         self._deferred_action = None
         self._error_target = pending['target']
+        if pending['kind'] == 'inspect' and error.code == 'inspect_failed' and pending['target'] is not None:
+            from ui.operation_dialogs import confirm_file_repair
+            if confirm_file_repair(self, pending['target']) and self._submit('repair', (pending['target'],), pending['target']):
+                return
         if error.file_state == 'unknown' or error.code == 'external_change':
             self._identity_valid = False
             for page in self._pages.values():
