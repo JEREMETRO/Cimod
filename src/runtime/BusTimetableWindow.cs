@@ -570,7 +570,7 @@ namespace CIM2.Bus
             body.pivot = UIWidget.Pivot.TopLeft;
             body.lineWidth = width - 32;
             body.multiLine = true;
-            const string question = "确定删除本时段？删除后不可恢复。\n请选择由什么时段补足：“不补足”表示该时段从时刻表中直接删除；“前一时段”表示前一发班时段覆盖该时段；“后一时段”表示后一发班时段覆盖该时段。";
+            string question = BusTimetableConfirmation.RemoveMessage();
             float scale = Mathf.Max(1f, Mathf.Abs(body.transform.localScale.x));
             string text = body.font == null ? question : BusTimetableConfirmation.WrapMessage(question,
                 (body.lineWidth - 3) / scale, delegate(string line) { return body.font.CalculatePrintedSize(line, false).x; });
@@ -1945,10 +1945,18 @@ namespace CIM2.Bus
                 : "确定使用原时刻表吗？\n将打开原始时刻表编辑器，自动按运营时段平均间隔转换为原时刻表。新时刻表及上下行功能将在该存档被禁用，\n可通过“使用新时刻表”按钮切换回新时刻表。";
         }
 
+        internal static string RemoveMessage()
+        {
+            return "确定删除本时段？删除后不可恢复。\n请选择由什么时段补足：\n"
+                + "“不补足”表示该时段从时刻表中直接删除；\n"
+                + "“前一时段”表示前一发班时段覆盖该时段；\n"
+                + "“后一时段”表示后一发班时段覆盖该时段。";
+        }
+
         internal static string WrapMessage(string message, float width, Converter<string, float> measure)
         {
             const string BreakAfter = "，。；！？、";
-            const string KeepWithPrevious = "，。；！？、”）";
+            const string KeepWithPrevious = "，。；！？、：”）";
             var lines = new List<string>();
             foreach (string paragraph in message.Split('\n'))
             {

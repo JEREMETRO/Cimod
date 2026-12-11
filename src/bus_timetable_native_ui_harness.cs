@@ -407,6 +407,19 @@ internal static class BusTimetableNativeUiHarness
             foreach (char letter in text) if (letter == '时') width++;
             return width;
         };
+        string removal = BusTimetableConfirmation.RemoveMessage();
+        string[] paragraphs = removal.Split('\n');
+        Check(paragraphs.Length == 5 && paragraphs[0] == "确定删除本时段？删除后不可恢复。"
+            && paragraphs[1] == "请选择由什么时段补足："
+            && paragraphs[2].StartsWith("“不补足”") && paragraphs[3].StartsWith("“前一时段”")
+            && paragraphs[4].StartsWith("“后一时段”"),
+            "The deletion options must each begin a paragraph and use Chinese quotation marks.");
+        string narrowRemoval = BusTimetableConfirmation.WrapMessage(removal, 16, measure);
+        Check(narrowRemoval.Replace("\n", "") == removal.Replace("\n", ""),
+            "The narrow confirmation must preserve all deletion text.");
+        foreach (string line in narrowRemoval.Split('\n'))
+            Check(measure(line) <= 16 && "，。；！？、：”".IndexOf(line[0]) < 0 && !line.EndsWith("“"),
+                "A narrow deletion confirmation must preserve opening and closing punctuation.");
         foreach (bool toNew in new[] { false, true })
         {
             string original = BusTimetableConfirmation.Message(toNew);
