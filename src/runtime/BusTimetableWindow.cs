@@ -576,9 +576,9 @@ namespace CIM2.Bus
                 (body.lineWidth - 3) / scale, delegate(string line) { return body.font.CalculatePrintedSize(line, false).x; });
             NativeTimetableControls.SetText(body, text);
             int lines = text.Split('\n').Length;
-            int height = Mathf.CeilToInt(70 + 16 * lines + insets.y + (24 + FooterGap) * (buttonRows - 1));
+            int height = Mathf.CeilToInt(80 + 16 * lines + insets.y + (24 + FooterGap) * (buttonRows - 1));
             NativeTimetableControls.ResizeDialog(removeConfirmation, removeConfirmation.m_titleLabel, width, height);
-            NativeTimetableControls.Move(body.transform, -width / 2f + 16, height / 2f - 40);
+            NativeTimetableControls.Move(body.transform, -width / 2f + 19, height / 2f - 51);
             foreach (Transform child in root)
             {
                 Button button = (Button)child.GetComponent(typeof(Button));

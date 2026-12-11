@@ -320,7 +320,7 @@ namespace CIM2.Bus
             ResizeCollider((BoxCollider)window.collider, width, height);
             Move(title.transform, title.transform.localPosition.x, height / 2f - 16);
             Transform close = window.transform.Find("Close Button");
-            if (close != null) Move(close, width / 2f - 13, height / 2f - 15);
+            if (close != null) Move(close, width / 2f - 21, height / 2f - 19);
         }
 
         internal static Vector2 LogicalViewport(Transform transform)
