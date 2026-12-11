@@ -562,7 +562,7 @@ namespace CIM2.Bus
             NativeTimetableControls.SetText(removeConfirmation.m_titleLabel, "删除时段");
             Transform root = removeConfirmation.transform;
             Vector2 screen = NativeTimetableControls.LogicalViewport(root);
-            int width = Mathf.Clamp((int)screen.x - 24, 200, 356);
+            int width = Mathf.Clamp((int)screen.x - 24, 200, 396);
             int columns = width >= 276 ? 4 : 2;
             int buttonRows = 4 / columns;
             Vector2 insets = NativeTimetableControls.FooterInsets(removeConfirmation);
@@ -572,7 +572,7 @@ namespace CIM2.Bus
             const int bodyToButtons = 14;
             const int buttonHeight = 24;
             Vector3 bodyScale = body.transform.localScale;
-            body.transform.localScale = new Vector3(bodyScale.x * 1.2f, bodyScale.y * 1.2f, bodyScale.z);
+            body.transform.localScale = new Vector3(bodyScale.x * 1.125f, bodyScale.y * 1.125f, bodyScale.z);
             body.pivot = UIWidget.Pivot.TopLeft;
             body.lineWidth = width - 2 * bodyInset;
             body.multiLine = true;
@@ -583,7 +583,7 @@ namespace CIM2.Bus
             NativeTimetableControls.SetText(body, text);
             int lines = text.Split('\n').Length;
             float measuredHeight = body.font == null ? 0 : body.font.CalculatePrintedSize(text, false).y * scale;
-            float textHeight = Mathf.Max(measuredHeight, lines * scale * 1.2f);
+            float textHeight = Mathf.Max(measuredHeight, lines * scale);
             int footerHeight = buttonHeight * buttonRows + FooterGap * (buttonRows - 1);
             int height = Mathf.CeilToInt(bodyTop + textHeight + bodyToButtons + footerHeight + insets.y);
             NativeTimetableControls.ResizeDialog(removeConfirmation, removeConfirmation.m_titleLabel, width, height);
