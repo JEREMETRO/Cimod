@@ -57,6 +57,36 @@ def make_retained_fixture(target, fixture):
         assembly.Dispose()
 
 
+def make_anchor_fixture(target, fixture):
+    """Count building probes independently of native roads and stop geometry."""
+    assembly = AssemblyDefinition.ReadAssembly(str(target))
+    try:
+        module = assembly.MainModule
+        driver = next(t for t in module.GetType('CIM2WalkTiming').NestedTypes if t.Name == 'NativeLayerWalkDriver')
+        count = FieldDefinition('FixtureBuildingProbes', FieldAttributes.Public | FieldAttributes.Static,
+                                module.TypeSystem.Int32)
+        driver.Fields.Add(count)
+        building = next(m for m in driver.Methods if m.Name == 'BuildingAnchor')
+        building.Body = MethodBody(building)
+        il = building.Body.GetILProcessor()
+        for opcode, operand in [(OpCodes.Ldsfld, count), (OpCodes.Ldc_I4_1, None),
+                                (OpCodes.Add, None), (OpCodes.Stsfld, count),
+                                (OpCodes.Ldnull, None), (OpCodes.Ret, None)]:
+            il.Append(Instruction.Create(opcode) if operand is None else Instruction.Create(opcode, operand))
+        stop = next(m for m in driver.Methods if m.Name == 'Anchor' and m.Parameters.Count == 5)
+        stop.Body = MethodBody(stop)
+        il = stop.Body.GetILProcessor()
+        end = next(t for t in driver.NestedTypes if t.Name == 'End')
+        constructor = next(m for m in end.Methods if m.IsConstructor)
+        for instruction in [Instruction.Create(OpCodes.Ldarg, stop.Parameters[4]),
+                            Instruction.Create(OpCodes.Ldc_I4_0), Instruction.Create(OpCodes.Stind_I1),
+                            Instruction.Create(OpCodes.Newobj, constructor), Instruction.Create(OpCodes.Ret)]:
+            il.Append(instruction)
+        assembly.Write(str(fixture))
+    finally:
+        assembly.Dispose()
+
+
 def main():
     folder = ROOT / 'jobs/test_workspace/access-walk'
     folder.mkdir(parents=True, exist_ok=True)
@@ -73,6 +103,9 @@ def main():
             assembly.Dispose()
         exe = temp / 'access-tests.exe'
         subprocess.run([str(compiler), '/nologo', '/out:' + str(exe), str(ROOT / 'src/access_walk_contract_harness.cs')], check=True)
+        anchor_fixture = temp / 'anchor-fixture.dll'
+        make_anchor_fixture(target, anchor_fixture)
+        subprocess.run([str(exe), str(anchor_fixture), str(managed), '--anchor-cache'], check=True, timeout=60)
         subprocess.run([str(exe), str(target), str(managed)], check=True, timeout=60)
         fixture = temp / 'retained.dll'
         make_retained_fixture(target, fixture)

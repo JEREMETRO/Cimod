@@ -18,7 +18,7 @@ OUTPUT = ROOT / "jobs/test_workspace/bus-timetable-templates"
 
 def main() -> None:
     original = ROOT / "data/test_Assembly-CSharp.dll"
-    names = ("BusServiceCalendar.cs", "BusTimetableWindow.cs", "BusTimetablePreview.cs", "BusTimetableTemplates.cs")
+    names = ("BusServiceCalendar.cs", "BusTimetableText.cs", "BusTimetableWindow.cs", "BusTimetablePreview.cs", "BusTimetableTemplates.cs")
     sources = [ROOT / "src/runtime" / name for name in names]
     refs = [MANAGED / (name + ".dll") for name in ("mscorlib", "System", "UnityEngine")]
     OUTPUT.mkdir(parents=True, exist_ok=True)

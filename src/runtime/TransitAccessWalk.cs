@@ -80,6 +80,8 @@ public static partial class CIM2WalkTiming {
   public Item[] ReadyStarts,ReadyEnds;public int Index,Phase; public volatile int Status;
   public volatile bool Closed;public bool PosesCaptured,HasCompletion;public BuildingPose Origin,Destination;
   public IStopData Stop;public NativeLayerWalkDriver.End To,From;public ulong Seed;public Measurement Active;
+  bool originAnchorKnown,destinationAnchorKnown;
+  NativeLayerWalkDriver.End originAnchor,destinationAnchor;
   public AccessRequest(Preparation p,A a,AccessBinding b,long deadline){World=p;Action=a;Binding=b;Deadline=deadline;}
   public bool PoseValid(){return PosesCaptured && Origin.Matches(Binding.Origin,Binding.Citizen) && Destination.Matches(Binding.Destination,Binding.Citizen);}
   public void Drop(){if(Active!=null){World.Access.Release(Active);Active=null;}}
@@ -99,6 +101,18 @@ public static partial class CIM2WalkTiming {
   }
   void NextSlot(){
    Drop();Phase=0;From=To=null;Stop=null;Index++;
+  }
+  NativeLayerWalkDriver.End ResolveBuildingAnchor(NativeLayerWalkDriver driver,BuildingData building,
+    BuildingPose pose,ref bool known,ref NativeLayerWalkDriver.End anchor){
+   // The native walking lookup seeds the door from the citizen and leaves Seed untouched.
+   // A moved building still takes the original lookup path until pose validation retires the request.
+   if(World.Epoch!=Epoch() || !pose.Matches(building,Binding.Citizen))
+    return driver.BuildingAnchor(building,Binding.Citizen,ref Seed);
+   if(!known){
+    anchor=driver.BuildingAnchor(building,Binding.Citizen,ref Seed);
+    known=true;
+   }
+   return anchor;
   }
   public void Advance(int waypoints,int micros){
    if(Closed || World.Epoch!=Epoch()){Drop();Status=Retired;return;}
@@ -130,7 +144,8 @@ public static partial class CIM2WalkTiming {
       AddMeasured(start,node,item,known);NextSlot();continue;
      }
      bool noStopAnchor=false;
-     To=start?driver.Anchor(Stop,true,b.Citizen,ref Seed,out noStopAnchor):driver.BuildingAnchor(b.Destination,b.Citizen,ref Seed);
+     To=start?driver.Anchor(Stop,true,b.Citizen,ref Seed,out noStopAnchor):
+      ResolveBuildingAnchor(driver,b.Destination,Destination,ref destinationAnchorKnown,ref destinationAnchor);
      if(To==null){
       if(noStopAnchor){NextSlot();continue;}
       if(start){Status=Failed;return;}
@@ -139,7 +154,8 @@ public static partial class CIM2WalkTiming {
      Phase=1;if(!driver.HasTime)return;
     }
     if(Phase==1){
-     From=start?driver.BuildingAnchor(b.Origin,b.Citizen,ref Seed):driver.Anchor(Stop,false,b.Citizen,ref Seed);
+     From=start?ResolveBuildingAnchor(driver,b.Origin,Origin,ref originAnchorKnown,ref originAnchor):
+      driver.Anchor(Stop,false,b.Citizen,ref Seed);
      if(From==null){
       if(!start){Status=Failed;return;}
       CompleteSlot(true,node,item,new Measurement{Status=NoOriginAnchor,Reason=BuildingNoAnchor});continue;

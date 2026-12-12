@@ -8,8 +8,9 @@ import sys
 root = Path(__file__).resolve().parents[1]
 core = root / "src/runtime/BusDualDispatch.cs"
 assert core.exists(), "Directional bus dispatch is missing"
-output = root / "jobs/test_workspace/bus-dual-dispatch"
-output.mkdir(parents=True, exist_ok=True)
+sys.path.append(str(root / "tools"))
+from build_provenance import begin, finish
+output, provenance = begin(root, "bus-dual-dispatch")
 managed = Path(os.environ.get("CIM2_TEST_MANAGED", r"D:/Program Files (x86)/Steam/steamapps/common/Cities in Motion 2/CIM2_Data/Managed"))
 game = root / "data/test_Assembly-CSharp.dll"
 framework = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework"
@@ -19,7 +20,7 @@ compiler = [str(framework/"v4.0.30319/csc.exe"),"/nologo","/noconfig","/nostdlib
 template = output / "Runtime.dll"
 subprocess.run([*compiler,"/target:library","/out:"+str(template),str(core),
                 str(root/"src/runtime/BusServiceCalendar.cs"),str(root/"src/runtime/BusDepotTransfer.cs"),
-                str(root/"src/runtime/BusVehicleNeeds.cs")],check=True)
+                str(root/"src/runtime/BusVehicleNeeds.cs"),str(root/"src/runtime/BusTimetableText.cs")],check=True)
 import clr
 clr.AddReference(str(root/"data/Mono.Cecil/lib/net40/Mono.Cecil.dll"))
 from Mono.Cecil import AssemblyDefinition
@@ -63,4 +64,5 @@ for name in ("UnityEngine","Assembly-CSharp-firstpass","SteamworksManaged","Ioni
 exe=output/"Harness.exe"
 subprocess.run([*compiler[:-1],"/reference:"+str(output/"Assembly-CSharp.dll"),"/target:exe","/platform:x86",
                 "/out:"+str(exe),str(root/"src/bus_dual_dispatch_harness.cs")],check=True)
+finish(output, provenance, [template, output/"Assembly-CSharp.dll", exe])
 subprocess.run([str(exe)],cwd=output,check=True,timeout=60)

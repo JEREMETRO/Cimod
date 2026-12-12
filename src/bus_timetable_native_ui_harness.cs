@@ -26,6 +26,7 @@ internal static class BusTimetableNativeUiHarness
 
     private static void Run()
     {
+        TimetableText.TestEnglish = false;
         float[] centers = BusTimetableWindow.FooterCenters();
         float dropdown = BusTimetableWindow.FooterDropdownWidth / 2f;
         Check(centers.Length == 5 && centers[0] - dropdown == -384 && centers[4] + 65 == 384
@@ -36,6 +37,7 @@ internal static class BusTimetableNativeUiHarness
             "The footer must fill the window with equal dropdowns and consistent gaps.");
         CheckOvernightApplyMessages();
         CheckConfirmationLayout();
+        CheckEnglishTimetableText();
         var viewport = new UnityEngine.Vector2(1920, 1080);
         var editor = new UnityEngine.Vector2(790, 422);
         var detail = new UnityEngine.Vector2(540, 480);
@@ -43,6 +45,13 @@ internal static class BusTimetableNativeUiHarness
             == -100 + (790 + 540) / 2 + 12, "Preview placement lost its editor anchor.");
         Check(BusTimetablePreview.PreviewPosition(new UnityEngine.Vector2(360, 0), editor, detail, viewport).x < 0,
             "Preview must use the left when the right cannot fit.");
+        var scaled4K = new UnityEngine.Vector2(3840f / 1.75f, 2160f / 1.75f);
+        int fitted = BusTimetablePreview.AvailablePreviewWidth(scaled4K.x, 0, (int)editor.x, true);
+        var fittedPreview = new UnityEngine.Vector2(fitted, 622);
+        var placed = BusTimetablePreview.PreviewPosition(UnityEngine.Vector2.zero, editor, fittedPreview, scaled4K);
+        Check(fitted == 678 && placed.x - fittedPreview.x / 2 >= editor.x / 2 + 12
+            && placed.x + fittedPreview.x / 2 <= scaled4K.x / 2 - 12,
+            "The preview must fit to the right without covering the editor at 4K/175%.");
         var search = new BusTimetableBinding { LineName = "公交 线路 1", LineNumber = "5001 公交1",
             CopySourceNumbers = new[] { "5003 公交2", "5102 无轨102", "5202 无轨202", "5201 无轨201" } };
         string[] choices = { "周一至周四时刻表", "周五时刻表", "周六时刻表", "周日时刻表",
@@ -495,6 +504,28 @@ internal static class BusTimetableNativeUiHarness
         }
     }
 
+    private static void CheckEnglishTimetableText()
+    {
+        TimetableText.TestEnglish = true;
+        try
+        {
+            Check(BusTimetablePreview.BuildTitle("Bus Line 36", TimetableText.Group(0)) ==
+                "Timetable Preview: Bus Line 36 Mon–Thu", "English preview title.");
+            Check(BusTimetableWindow.ShortWarning(new ArgumentException("请输入有效的班距。")) ==
+                "Enter a valid headway!", "English validation text.");
+            string[] options = BusTimetableWindow.DefaultMenuOptions(new[] { "Shifts" });
+            Check(options[0]=="Balanced" && options[1]=="High demand" && options[3]=="+ New Preset" &&
+                TimetableText.PresetKey(options[1])=="大客流", "Localized presets retain their stored keys.");
+            int mode;
+            Check(TimetableValue.TryRead("First/last", TimetableValue.Interval, out mode) && mode == ServicePeriod.FirstAndLast,
+                "Localized interval special modes must round trip.");
+            string wrapped = BusTimetableConfirmation.WrapMessage("Choose how to fill the gap.", 13,
+                delegate(string text) { return text.Length; });
+            Check(wrapped == "Choose how to\nfill the gap.", "English confirmation should wrap at word boundaries.");
+        }
+        finally { TimetableText.TestEnglish = false; }
+    }
+
     private static void CheckNativeTemplateRenameContract()
     {
         var field=typeof(BusTimetableBinding).GetField("NameDialogPrefab");
@@ -608,7 +639,7 @@ internal static class BusTimetableNativeUiHarness
         var rows = (Array)type.GetField("Rows", Hidden).GetValue(page);
         object first = rows.GetValue(0);
         first.GetType().GetField("End", Hidden).SetValue(first, "07:10");
-        type.GetMethod("ConnectBoundary", Hidden).Invoke(page, new object[] { 0, TimetableValue.End });
+        type.GetMethod("ConnectBoundary", Hidden).Invoke(page, new object[] { 0, TimetableValue.End, "07:00" });
         day = (DaySchedule)read.Invoke(page, new object[] { Direction.Down, 1 });
         Check(day.Periods[1].StartMinute == 430 && day.Periods[1].EndMinute == 440, "Changing an end time did not move the next start.");
         MethodInfo fill = type.GetMethod("CanFill", Hidden);
@@ -623,6 +654,25 @@ internal static class BusTimetableNativeUiHarness
         day = (DaySchedule)read.Invoke(page, new object[] { Direction.Down, 1 });
         Check(day.Periods[1].IntervalMinutes == 0 && day.Periods[2].IntervalMinutes == 10 && day.Periods[2].StartMinute == 390,
             "Filling from the previous operating row must preserve a closure in between.");
+
+        week[1] = new[] { new ServicePeriod(990, 1100, 11), new ServicePeriod(1110, 1200, 10) };
+        pages = (Array)typeof(BusTimetableWindow).GetMethod("CreatePages", BindingFlags.NonPublic | BindingFlags.Static)
+            .Invoke(null, new object[] { week, null });
+        page = pages.GetValue(0, 0);
+        rows = (Array)type.GetField("Rows", Hidden).GetValue(page);
+        first = rows.GetValue(0);
+        first.GetType().GetField("End", Hidden).SetValue(first, "18:15");
+        Check((int)type.GetMethod("ConnectBoundary", Hidden).Invoke(page,
+            new object[] { 0, TimetableValue.End, "18:20" }) == -1,
+            "The successor must not move when the preceding end was trimmed.");
+        day = (DaySchedule)read.Invoke(page, new object[] { Direction.Down, 1 });
+        Check(day.Periods[0].EndMinute == 1095 && day.Periods[1].StartMinute == 1110,
+            "Editing a detached end must preserve the gap.");
+        object second = rows.GetValue(1);
+        second.GetType().GetField("Start", Hidden).SetValue(second, "18:35");
+        Check((int)type.GetMethod("ConnectBoundary", Hidden).Invoke(page,
+            new object[] { 1, TimetableValue.Start, "18:30" }) == -1,
+            "The predecessor must not move when editing a detached start.");
 
         Check(TimetableValue.StepInterval(1, -1, 60) == ServicePeriod.FirstOnly &&
               TimetableValue.StepInterval(59, 1, 60) == ServicePeriod.FirstAndLast &&

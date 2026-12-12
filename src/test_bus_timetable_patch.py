@@ -9,7 +9,7 @@ import clr
 clr.AddReference(str(ROOT / 'data/Mono.Cecil/lib/net40/Mono.Cecil.dll'))
 from Mono.Cecil import AssemblyDefinition
 from Mono.Cecil.Cil import Instruction, OpCodes
-from bus_timetable_patch import inspect, inspect_version, apply, contracts, _types, native_view, _targets, _method_contract, TARGETS, LEGACY_CONTRACTS
+from bus_timetable_patch import inspect, inspect_version, apply, contracts, _types, native_view, _targets, _method_contract, TARGETS, LEGACY_CONTRACTS, PRE_DEPOT_DISPLAY_CONTRACTS
 from bus_hook_signatures import OWNED, NATIVE
 
 
@@ -22,11 +22,16 @@ def rejected(module):
 
 
 def check_previous_release(path):
+    from transit_budget import candidate_percent
+    from transit_install import installed_transit_settings
+
     assembly = AssemblyDefinition.ReadAssembly(str(path))
     try:
         module = assembly.MainModule
-        assert inspect_version(module) == '0.3.4'
-        holder_name, = (name for name in LEGACY_CONTRACTS if name in _types(module))
+        version = inspect_version(module)
+        assert version in ('0.3.4', 'previous-display')
+        holders = LEGACY_CONTRACTS if version == '0.3.4' else PRE_DEPOT_DISPLAY_CONTRACTS
+        holder_name, = (name for name in holders if name in _types(module))
         previous_holders = {name for name in _types(module) if name.startswith('<PrivateImplementationDetails>')}
         old_bus_roots = {name for name in _types(module) if name.startswith('CIM2.Bus.')}
         holder = _types(module)[holder_name]
@@ -40,14 +45,26 @@ def check_previous_release(path):
         with native_view(module):
             assert holder_name not in _types(module)
             assert not old_bus_roots.intersection(_types(module))
+            routing = installed_transit_settings(module), candidate_percent(module)
         assert previous_holders.issubset(_types(module))
         assert apply(module, True)
         assert inspect_version(module) == 'current'
         assert holder_name not in _types(module)
         assert 'CIM2.Bus.BusTimetableDefaultMenu' not in _types(module)
+        with native_view(module):
+            assert (installed_transit_settings(module), candidate_percent(module)) == routing
         assert not apply(module, True)
     finally:
         assembly.Dispose()
+    if path.with_suffix(path.suffix + '.cim2mod.json').is_file():
+        from assembly_editor import AssemblyEditor
+
+        editor = AssemblyEditor(path)
+        try:
+            assert editor.prepare_bus_timetable_inspection()
+            assert editor._bus_timetable_requires_upgrade
+        finally:
+            editor.close()
 
 
 def main():
@@ -63,6 +80,11 @@ def main():
                            for m in list(t.Fields) + list(t.Methods)}
         assert not inspect(module)
         assert apply(module, True)
+        from depot_vehicle_display import display_sites
+        assert len(display_sites(module, installed=True)) == 3
+        with native_view(module):
+            assert len(display_sites(module, installed=False)) == 3
+        assert len(display_sites(module, installed=True)) == 3
         assert not apply(module, True)
         assert inspect(module)
         provider = _types(module)['CIM2.Bus.BusGameAdapter']

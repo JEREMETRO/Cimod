@@ -178,11 +178,15 @@ def _mesh_set_snapshot(method):
 
 def _snapshot(module):
     from autosave_patch import _prime, type_shape, type_header, walk, _type_ref, _operand_ref
+    from depot_vehicle_display import native_display
     _prime(module)
     targets = _targets(module)
     helpers=list(walk([t for t in module.Types if str(t.Name).startswith(HELPER)]))
+    with native_display(module):
+        methods = {str(m.FullName): _mesh_set_snapshot(m) if str(m.DeclaringType.Name)=='UIDrawCall' else _method_snapshot(m)
+                   for m in targets.values()}
     result = {
-        'methods': {str(m.FullName): _mesh_set_snapshot(m) if str(m.DeclaringType.Name)=='UIDrawCall' else _method_snapshot(m) for m in targets.values()},
+        'methods': methods,
         'types': {str(m.DeclaringType.FullName): type_header(m.DeclaringType) for m in targets.values()},
         'helper_types': {str(t.FullName): type_shape(t) for t in helpers},
         'helper_methods': {str(m.FullName): _method_snapshot(m) for t in helpers for m in t.Methods},

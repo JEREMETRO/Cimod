@@ -193,6 +193,9 @@ public static class BusVehicleNeedsHarness
         Need(BusVehicleNeeds.ServesDepot(line,a)&&BusVehicleNeeds.ServesDepot(line,b),"both departure depots list the line");
         Need(!BusVehicleNeeds.ServesDepot(line,Depot(line)),"an unrelated depot does not list it");
         string name="812-E";
+        var english=typeof(BusVehicleNeeds).Assembly.GetType("CIM2.Bus.TimetableText").GetField("TestEnglish",
+            System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static);
+        english.SetValue(null,false);
         Need(BusVehicleNeeds.NameForDepot(name,line,a)==name+"\u4e0b\u884c","main name marks down");
         Need(BusVehicleNeeds.NameForDepot(name,line,b)==name+"\u4e0a\u884c","secondary name marks up");
         Need(line.m_name=="812-E","display suffix never edits the saved route name");
@@ -201,6 +204,11 @@ public static class BusVehicleNeedsHarness
         line.m_stops[1].m_pathDirty=true;
         Need(BusVehicleNeeds.NeedForDepot(line,b)==-1,"unknown directional need must never become the whole-line cached peak");
         Need(BusVehicleNeeds.CountsForDepot("2/99",line,b,2,-1).Contains("\u5f85\u4f30\u7b97"),"unresolved directional count is explicitly unavailable");
+        english.SetValue(null,true);
+        Need(BusVehicleNeeds.NameForDepot(name,line,a)==name+" Outbound","English main depot name marks outbound");
+        Need(BusVehicleNeeds.NameForDepot(name,line,b)==name+" Inbound","English secondary depot name marks inbound");
+        Need(BusVehicleNeeds.CountsForDepot("2/99",line,b,2,-1).Contains("Pending estimate"),"English unresolved demand is labeled");
+        english.SetValue(null,false);
         line.m_stops[1].m_pathDirty=false;
         Need(BusVehicleNeeds.NeedForDepot(line,b)==1,"restored path restores the directional value");
         var va=Blank<DepotData.Vehicle>();va.m_depot=a;var vb=Blank<DepotData.Vehicle>();vb.m_depot=b;

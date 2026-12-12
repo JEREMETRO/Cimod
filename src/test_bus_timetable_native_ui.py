@@ -21,7 +21,7 @@ def main() -> None:
     from build_provenance import begin,finish
     output,provenance=begin(ROOT,'native-ui-test')
     original = ROOT / "data/test_Assembly-CSharp.dll"
-    names = ("BusServiceCalendar.cs", "BusTimetableWindow.cs", "BusTimetablePreview.cs")
+    names = ("BusServiceCalendar.cs", "BusTimetableText.cs", "BusTimetableWindow.cs", "BusTimetablePreview.cs")
     sources = [ROOT / "src/runtime" / name for name in names]
     for source in sources:
         assert source.is_file(), f"Missing timetable UI implementation: {source.name}"

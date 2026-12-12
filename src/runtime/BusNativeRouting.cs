@@ -45,10 +45,6 @@ namespace CIM2.Bus
         {
             if (current == null || next == null || current.m_line != next.m_line)
                 return false;
-            // Only a passenger already aboard a tracked old trip may continue
-            // around the original loop. Path searches still use CanTraverse.
-            if (citizen != null && BusDualDispatch.IsLegacyTrip(current.m_line, citizen.m_currentTransport))
-                return true;
             return RideAllowed(current) && RideAllowed(next) &&
                 BusDualDispatch.IsContinuationAllowed(current.m_line, current.m_stopIndex, next.m_stopIndex);
         }

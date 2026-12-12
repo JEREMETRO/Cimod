@@ -102,10 +102,47 @@ def _timetable_upgrade_smoke_test(target: Path) -> dict:
     result = service.save(snapshot, changes, SaveScope.BUS_TIMETABLE_FIX)
     reopened = service.inspect(target)
     expected = dict(snapshot.values, **{upgrade_key: False})
+    # A timetable upgrade can update the shared walking helper and clear the
+    # routing upgrade indicator. The routing switch and its settings stay put.
+    stage_key = 'fixes.stage_transit_requires_upgrade'
+    expected[stage_key] = bool(expected[stage_key] and reopened.values[stage_key])
     if not result.changed or reopened.values != expected or reopened.identity.dll_sha256 != sha256(target):
-        raise RuntimeError('Timetable upgrade readback differs from the previous settings')
+        differences = sorted(key for key in expected.keys() | reopened.values.keys()
+                             if expected.get(key) != reopened.values.get(key))
+        raise RuntimeError('Timetable upgrade readback differs: ' + (', '.join(differences) or 'save status or DLL hash'))
     return {'ok': True, 'before_sha256': snapshot.identity.dll_sha256,
             'after_sha256': reopened.identity.dll_sha256, 'other_settings_preserved': True}
+
+
+def _timetable_repair_smoke_test(previous_config: Path, pristine: bytes) -> dict:
+    """Rebuild a fully unreadable DLL from the previous release's saved configuration."""
+    from application.editor_service import EditorService, OperationError
+
+    target = previous_config.with_name('DamagedTimetable.dll')
+    sidecar = target.with_suffix('.dll.cim2mod.json')
+    damaged = b'Unreadable timetable DLL used by packaged repair verification'
+    config = previous_config.read_bytes()
+    target.write_bytes(damaged)
+    sidecar.write_bytes(config)
+    backup_root = target.parent / 'damaged-timetable-backups'
+    backup_root.mkdir(exist_ok=True)
+    (backup_root / f'{target.name}.{EXPECTED_ASSEMBLY_SHA256[:16]}.bak').write_bytes(pristine)
+    service = EditorService(backup_root)
+    try:
+        service.inspect(target)
+    except OperationError as error:
+        if error.code != 'inspect_failed':
+            raise
+    else:
+        raise RuntimeError('The packaged repair fixture must fail identification')
+    result = service.repair(target)
+    if (not result.changed or result.backup.backup_path.read_bytes() != damaged
+            or result.backup.sidecar_backup_path.read_bytes() != config
+            or result.snapshot.values['fixes.bus_timetable'] is not True
+            or result.snapshot.values['fixes.bus_timetable_requires_upgrade'] is not False):
+        raise RuntimeError('Packaged repair did not preserve the damaged DLL and its configuration')
+    return {'ok': True, 'identification_failed_before_repair': True,
+            'rebuilt_sha256': result.snapshot.identity.dll_sha256, 'original_pair_backed_up': True}
 
 
 def packaged_smoke_test(path: Path) -> dict:
@@ -116,6 +153,8 @@ def packaged_smoke_test(path: Path) -> dict:
         raise ValueError("打包自检只允许使用 test_workspace 中的 Assembly-CSharp.dll")
     if sha256(target) != EXPECTED_ASSEMBLY_SHA256:
         raise ValueError("打包自检必须从原始测试 DLL 开始")
+    previous = target.with_name('PreviousTimetable.dll')
+    pristine = target.read_bytes() if previous.is_file() else None
     target.with_suffix(target.suffix + ".cim2mod.json").unlink(missing_ok=True)
     independent = target.with_name('TransitOnly.dll')
     shutil.copy2(target, independent)
@@ -149,8 +188,11 @@ def packaged_smoke_test(path: Path) -> dict:
         game_settings['transit_service_gap_minutes'], game_settings['transit_first_departure_buffer_minutes'],
         transit_search_strength=256)
     unified = _unified_smoke_test(game_target)
-    previous = target.with_name('PreviousTimetable.dll')
-    upgrade = {'timetable_upgrade': _timetable_upgrade_smoke_test(previous)} if previous.is_file() else {}
+    upgrade = {}
+    if pristine is not None:
+        previous_config = previous.with_suffix('.dll.cim2mod.json')
+        upgrade['timetable_repair'] = _timetable_repair_smoke_test(previous_config, pristine)
+        upgrade['timetable_upgrade'] = _timetable_upgrade_smoke_test(previous)
     return {
         "ok": True,
         "patch_version": PLAN_PATCH_VERSION,

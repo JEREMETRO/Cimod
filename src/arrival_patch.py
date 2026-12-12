@@ -181,17 +181,17 @@ def routing_runtime_version(module):
                     from walk_timing_patch import validate_walk_timing, walk_contract
                     validate_walk_timing(module)
                     if version in ('current','0.3.3','access-v3','access-v4') and any(m.Name == 'InspectTimedChoicesV3' for m in module.GetType('CIM2ArrivalMargin').Methods):
-                        from walk_timing_patch import validate_access_contract
+                        from walk_timing_patch import ACCESS_035_SHA256, validate_access_contract
                         validate_access_contract(module)
                         from walk_timing_blob import HELPER_SHA256
                         from walk_timing_legacy_access_v3 import HELPER_SHA256 as ACCESS_V3_SHA256
                         from walk_timing_legacy_access_v4 import HELPER_SHA256 as ACCESS_V4_SHA256
                         from walk_timing_legacy_access_128 import HELPER_SHA256 as ACCESS_128_SHA256
-                        expected = {'current': (HELPER_SHA256,), '0.3.3': (HELPER_SHA256,), 'access-v3': (ACCESS_V3_SHA256,),
+                        expected = {'current': (HELPER_SHA256,), '0.3.3': (HELPER_SHA256, ACCESS_035_SHA256), 'access-v3': (ACCESS_V3_SHA256,),
                                     'access-v4': (ACCESS_V4_SHA256, ACCESS_128_SHA256)}
                         from walk_timing_legacy_access_cohort import HELPER_SHA256 as ACCESS_COHORT_SHA256
                         walk_hash=walk_contract(module.GetType('CIM2WalkTiming'))
-                        if version=='current' and walk_hash==ACCESS_COHORT_SHA256 and walk_hash!=HELPER_SHA256:
+                        if version=='current' and walk_hash!=HELPER_SHA256 and walk_hash in (ACCESS_COHORT_SHA256, ACCESS_035_SHA256):
                             return 'access-v4-cohort'
                         if walk_hash not in expected[version]:
                             raise RuntimeError('首末接驳运行时与当前算路组件不匹配')

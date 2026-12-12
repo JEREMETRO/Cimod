@@ -145,6 +145,47 @@ def terminal_anchors(method):
     return candidates[0],candidates[0].Operand,tails[0]
 
 
+def install_depot_transitions(targets, normalize_depot, alight):
+    editor = targets['LineTool.LateUpdate']
+    temp = next(f for f in editor.DeclaringType.Fields if str(f.FullName) == 'LineData LineTool::m_tempLine')
+    insertions = [i for i in editor.Body.Instructions if i.OpCode == O.Callvirt and
+                 str(i.Operand) == 'System.Void LineData::InsertStop(System.Int32,IStopData)']
+    if len(insertions) != 5 or any(str(i.Previous.Operand) != 'IStopData LineTool::m_mouseOverStop'
+                                  for i in insertions):
+        raise RuntimeError('Native temporary line insertion changed')
+    il = editor.Body.GetILProcessor()
+    for insertion in insertions:
+        cursor = insertion
+        for instruction in (I.Create(O.Ldarg_0), I.Create(O.Ldfld, temp), I.Create(O.Call, normalize_depot)):
+            il.InsertAfter(cursor, instruction)
+            cursor = instruction
+    from bus_native_routing import _widen_branches
+    _widen_branches(editor)
+
+    citizen = targets['CitizenData.TickTransport']
+    fields = [i for i in citizen.Body.Instructions if i.OpCode == O.Ldfld and
+              str(i.Operand) == 'System.Int32 LineData/Vehicle::m_nextStopIndex' and
+              i.Next.OpCode == O.Ldc_I4_M1 and i.Next.Next.OpCode == O.Bne_Un]
+    if len(fields) != 1:
+        raise RuntimeError('Native forced-unload decision changed')
+    field = fields[0]
+    trip = field.Previous.Operand
+    reservation = field.Next.Next.Next.Next.Next
+    if (str(trip) != 'LineData/Vehicle CitizenData::m_currentTransport' or
+            str(reservation.Operand) != 'System.Int64 LineData/Vehicle::m_nextDeparture' or
+            reservation.Next.OpCode != O.Brtrue):
+        raise RuntimeError('Native forced-unload path changed')
+    il = citizen.Body.GetILProcessor()
+    gate = field.Previous.Previous
+    entry = I.Create(O.Ldarg_0)
+    for branch in list(citizen.Body.Instructions):
+        if branch.Operand == gate:
+            branch.Operand = entry
+    for item in (entry, I.Create(O.Ldfld, trip), I.Create(O.Call, alight),
+                 I.Create(O.Brtrue, reservation.Next.Next)):
+        il.InsertBefore(gate, item)
+
+
 def remove_native_spawner(module):
     owner=module.GetType("LineData")
     for method in list(owner.Methods):

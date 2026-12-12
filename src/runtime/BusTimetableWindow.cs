@@ -100,7 +100,7 @@ namespace CIM2.Bus
         private static int modalWindows;
         private static int lastModalFrame = -1;
         private static readonly int[] GroupDays = { 1, 5, 6, 0 };
-        private static readonly string[] GroupNames = { "周一至周四", "周五", "周六", "周日" };
+
         private static readonly int[] DayGroups = { 3, 0, 0, 0, 0, 1, 2 };
         private static readonly string[] DayNames = { "周日", "周一", "周二", "周三", "周四", "周五", "周六" };
         private readonly DirectionControls[] directions = new DirectionControls[2];
@@ -170,20 +170,20 @@ namespace CIM2.Bus
                 EditorTitle(binding,binding.TemplateName), "OnBusClose", true);
 
             legacyButton = NativeTimetableControls.Push(prefab, transform, -320, 167, 130,
-                "使用原时刻表", gameObject, "OnBusLegacy", null);
+                TimetableText.Local("使用原时刻表", "Legacy Timetable"), gameObject, "OnBusLegacy", null);
             previewButton = NativeTimetableControls.Push(prefab, transform, 320, 167, 130,
-                "时刻表预览", gameObject, "OnBusPreview", null);
+                TimetableText.Local("时刻表预览", "Preview Timetable"), gameObject, "OnBusPreview", null);
 
             for (int i = 0; i < groupButtons.Length; i++)
                 groupButtons[i] = NativeTimetableControls.Push(prefab, transform, -187.5f + i * 125, 167,
-                    115, GroupNames[i], gameObject, "OnBusGroup", i);
+                    115, TimetableText.Group(i), gameObject, "OnBusGroup", i);
 
             header.Add(legacyButton.transform);
             header.Add(previewButton.transform);
             foreach (Button button in groupButtons) header.Add(button.transform);
 
-            directions[0] = BuildDirection(0, binding.DualDispatch ? -195 : 0, "下行");
-            if (binding.DualDispatch) directions[1] = BuildDirection(1, 195, "上行");
+            directions[0] = BuildDirection(0, binding.DualDispatch ? -195 : 0, TimetableText.Local("下行", "Outbound"));
+            if (binding.DualDispatch) directions[1] = BuildDirection(1, 195, TimetableText.Local("上行", "Inbound"));
 
             status = NativeTimetableControls.Label(prefab.m_titleLabel, transform, -385, -167, String.Empty);
             status.color = new Color(1f, 0.7f, 0.52f, 1f);
@@ -193,6 +193,8 @@ namespace CIM2.Bus
             defaultButton = NativeTimetableControls.Footer(window, "Default Button", "OnBusDefault");
             copyButton = NativeTimetableControls.Footer(window, "Copy Button", "OnBusCopy");
             Button cancelButton = NativeTimetableControls.Footer(window, "Cancel Button", "OnBusClose");
+            if (TimetableText.English)
+                NativeTimetableControls.SetText((UILabel)copyButton.GetComponentInChildren(typeof(UILabel)), "Copy From");
             float[] footer = FooterCenters();
             NativeTimetableControls.Place(applyButton, footer[3], 0, ConfirmButtonWidth);
             NativeTimetableControls.Place(cancelButton, footer[4], 0, ConfirmButtonWidth);
@@ -206,7 +208,7 @@ namespace CIM2.Bus
             if (binding.EditingTemplate)
             {
                 templateNameButton = NativeTimetableControls.Push(prefab, transform, -320, 167, 130,
-                    "重命名", gameObject, "OnBusNameTemplate", null);
+                    TimetableText.Local("重命名", "Rename"), gameObject, "OnBusNameTemplate", null);
                 header.Add(templateNameButton.transform);
                 templateNameText=binding.TemplateName ?? String.Empty;
             }
@@ -218,7 +220,7 @@ namespace CIM2.Bus
             copySource.m_options = CopyLabels(binding);
             BindMenuArrow(copySource, "OnBusCopyMenu");
             copySource.gameObject.SetActive(true);
-            if (copySource.m_options.Length == 0) copySource.m_label.text = "没有可复制的线路";
+            if (copySource.m_options.Length == 0) copySource.m_label.text = TimetableText.Local("没有可复制的线路", "No routes to copy");
             else copySource.SetValue(0);
             copySearchField = BusTimetableSearchField.Attach(copySource, this, false);
 
@@ -230,11 +232,13 @@ namespace CIM2.Bus
         {
             bool dual = binding.DualDispatch;
             const int headingY = 147;
-            if (dual) header.Add(NativeTimetableControls.Label(prefab.m_titleLabel, transform, x - 190, headingY, caption).transform);
-            header.Add(NativeTimetableControls.Label(prefab.m_titleLabel, transform, x - (dual ? 161 : 384), headingY, "开始").transform);
-            header.Add(NativeTimetableControls.Label(prefab.m_titleLabel, transform, x - (dual ? 102 : 247), headingY, "结束").transform);
-            header.Add(NativeTimetableControls.Label(prefab.m_titleLabel, transform, x - (dual ? 32 : 110), headingY, "间隔/分").transform);
-            header.Add(NativeTimetableControls.Label(prefab.m_titleLabel, transform, x + (dual ? 32 : 104), headingY, "车型偏好").transform);
+            if (dual && !TimetableText.English)
+                header.Add(NativeTimetableControls.Label(prefab.m_titleLabel, transform, x - 190, headingY, caption).transform);
+            header.Add(NativeTimetableControls.Label(prefab.m_titleLabel, transform, x - (dual ? (TimetableText.English ? 190 : 161) : 384), headingY,
+                TimetableText.English && dual ? caption + " start" : TimetableText.Local("开始", "Start")).transform);
+            header.Add(NativeTimetableControls.Label(prefab.m_titleLabel, transform, x - (dual ? (TimetableText.English ? 92 : 102) : 247), headingY, TimetableText.Local("结束", "End")).transform);
+            header.Add(NativeTimetableControls.Label(prefab.m_titleLabel, transform, x - (dual ? 32 : 110), headingY, TimetableText.Local("间隔/分", dual ? "Headway" : "Headway (min)")).transform);
+            header.Add(NativeTimetableControls.Label(prefab.m_titleLabel, transform, x + (dual ? 32 : 104), headingY, TimetableText.Local("车型偏好", "Vehicle size")).transform);
             var direction = new DirectionControls();
             GameObject[] cells = NativeTimetableControls.PeriodRows(prefab, window, x, -11, dual ? 380 : 770);
             direction.Root = cells[0].transform.parent.gameObject;
@@ -283,7 +287,7 @@ namespace CIM2.Bus
                 fleetInput.Owner = this;
                 fleetInput.DirectionIndex = directionIndex;
                 fleetInput.PeriodIndex = i;
-                row.StopLabel = NativeTimetableControls.Label(prefab.m_titleLabel, item, dual ? 157 : 344, 0, "停运");
+                row.StopLabel = NativeTimetableControls.Label(prefab.m_titleLabel, item, dual ? 157 : 337, 0, TimetableText.Local("停运", dual ? "Off" : "No service"));
                 row.Start.Selection = row.End.Selection = row.Interval.Selection = selection;
                 row.Stopped.eventReceiver = selection.gameObject;
                 NativeTimetableControls.LayerPeriod(cells[i], window.m_background.depth);
@@ -477,7 +481,8 @@ namespace CIM2.Bus
                 }
                 catch (ArgumentException) { return "—"; }
             }
-            return (minimum == maximum ? maximum.ToString() : minimum + "–" + maximum) + " 班";
+            return minimum == maximum ? TimetableText.Trips(maximum) :
+                minimum + "–" + TimetableText.Trips(maximum);
         }
 
         private static bool GroupHasImbalance(TimetablePage[,] table, int groupIndex)
@@ -502,7 +507,7 @@ namespace CIM2.Bus
             for (int i = 0; i < directions.Length; i++)
             {
                 if (directions[i] == null) continue;
-                directions[i].Count.text = (binding.DualDispatch ? String.Empty : "班次　") +
+                directions[i].Count.text = (binding.DualDispatch || TimetableText.English ? String.Empty : "班次　") +
                     (legacyMode ? "—" : GroupCountText(pages, (Direction)i, group));
             }
             string downConflict = legacyMode ? String.Empty : GroupConflict(Direction.Down);
@@ -513,7 +518,7 @@ namespace CIM2.Bus
             {
                 if (directions[index] == null) continue;
                 string conflict = index == 0 ? downConflict : upConflict;
-                directions[index].Warning.text = conflict.Length != 0 ? conflict : imbalanced ? "双向班次未配平！" : String.Empty;
+                directions[index].Warning.text = conflict.Length != 0 ? conflict : imbalanced ? TimetableText.Local("双向班次未配平！", "Trip counts differ!") : String.Empty;
             }
         }
 
@@ -530,14 +535,16 @@ namespace CIM2.Bus
 
         internal static string ShortWarning(ArgumentException error)
         {
-            if (error.Message == TimetableConflict.PreviousDay) return "与前日时段重叠！";
-            if (error.Message == TimetableConflict.FollowingDay) return "与次日时段重叠！";
-            if (error.Message == TimetableConflict.SameDay) return "当日时段重叠！";
-            if (error.Message.Contains("06:00")) return "跨日不得超过 06:00";
-            if (error.Message.Contains("班距")) return "使用合法的间隔！";
-            if (error.Message.Contains("开始时间")) return "开始时间无效";
-            if (error.Message.Contains("结束时间")) return "结束时间无效";
-            return "请检查时段设置";
+            if (error.Message == TimetableConflict.PreviousDay) return TimetableText.Local("与前日时段重叠！", "Overlaps prior day!");
+            if (error.Message == TimetableConflict.FollowingDay) return TimetableText.Local("与次日时段重叠！", "Overlaps next day!");
+            if (error.Message == TimetableConflict.SameDay) return TimetableText.Local("当日时段重叠！", "Periods overlap!");
+            if (error.Message.Contains("06:00")) return TimetableText.Local("跨日不得超过 06:00", "Ends after 06:00");
+            if (error.Message.Contains("班距")) return TimetableText.Local("使用合法的间隔！", "Enter a valid headway!");
+            if (error.Message.Contains("开始时间")) return TimetableText.Local("开始时间无效", "Invalid start time");
+            if (error.Message.StartsWith("接续后的时段", StringComparison.Ordinal))
+                return TimetableText.Local("相邻时段无法接续", "Cannot join periods");
+            if (error.Message.Contains("结束时间")) return TimetableText.Local("结束时间无效", "Invalid end time");
+            return TimetableText.Local("请检查时段设置", "Check periods");
         }
 
         internal void SelectPeriod(int direction, int index)
@@ -583,7 +590,7 @@ namespace CIM2.Bus
                 LoadPage(false);
                 directions[action / 4].RevealSelection(page);
             }
-            catch (ArgumentException error) { status.text = error.Message; }
+            catch (ArgumentException error) { status.text = TimetableText.OperationError(error.Message); }
         }
 
         private void ConfirmRemovePeriod(TimetablePage page)
@@ -593,11 +600,11 @@ namespace CIM2.Bus
             removeIndex = page.Selected;
             removeConfirmation = (ConfirmDialog)binding.ConfirmPrefab.CreateInstance();
             removeConfirmation.enabled = false;
-            NativeTimetableControls.SetText(removeConfirmation.m_titleLabel, "删除时段");
+            NativeTimetableControls.SetText(removeConfirmation.m_titleLabel, TimetableText.Local("删除时段", "Delete Period"));
             Transform root = removeConfirmation.transform;
             Vector2 screen = NativeTimetableControls.LogicalViewport(root);
-            int width = Mathf.Clamp((int)screen.x - 24, 200, 396);
-            int columns = width >= 276 ? 4 : 2;
+            int width = Mathf.Clamp((int)screen.x - 24, 200, TimetableText.English ? 460 : 396);
+            int columns = width >= (TimetableText.English ? 395 : 276) ? 4 : 2;
             int buttonRows = 4 / columns;
             Vector2 insets = NativeTimetableControls.FooterInsets(removeConfirmation);
             UILabel body = removeConfirmation.m_textLabel;
@@ -631,7 +638,7 @@ namespace CIM2.Bus
                 }
                 else child.gameObject.SetActive(false);
             }
-            string[] choices = { "不补足", "前一时段", "后一时段", "取消" };
+            string[] choices = { TimetableText.Local("不补足", "Leave Gap"), TimetableText.Local("前一时段", "Extend Previous"), TimetableText.Local("后一时段", "Extend Next"), TimetableText.Local("取消", "Cancel") };
             int buttonWidth = Mathf.FloorToInt((width - 2 * insets.x - (columns - 1) * FooterGap) / columns);
             for (int i = 0; i < choices.Length; i++)
             {
@@ -663,7 +670,7 @@ namespace CIM2.Bus
                 page.Remove(choice);
                 LoadPage(false);
             }
-            catch (ArgumentException error) { status.text = error.Message; }
+            catch (ArgumentException error) { status.text = TimetableText.OperationError(error.Message); }
         }
 
         private void RefreshButtons()
@@ -712,7 +719,7 @@ namespace CIM2.Bus
             CloseTrain();
             CapturePage();
             try { binding.OpenLegacy(); ClosePreview(); }
-            catch (ArgumentException error) { status.text = error.Message; }
+            catch (ArgumentException error) { status.text = TimetableText.OperationError(error.Message); }
         }
 
         internal void ShowNew(BusTimetableCopySource source)
@@ -819,14 +826,14 @@ namespace CIM2.Bus
             RefreshPreview(false);
         }
 
-        internal void BoundaryChanged(BusTimetablePeriodInput selection, int field)
+        internal void BoundaryChanged(BusTimetablePeriodInput selection, int field, string previousText)
         {
             if (updating || selection == null || closing || legacyMode) return;
             CapturePage();
             TimetablePage page = pages[selection.Direction, group];
             try
             {
-                int neighbour = page.ConnectBoundary(selection.Index, field);
+                int neighbour = page.ConnectBoundary(selection.Index, field, previousText);
                 if (neighbour >= 0)
                 {
                     updating = true;
@@ -835,7 +842,7 @@ namespace CIM2.Bus
                 }
                 DraftChanged();
             }
-            catch (ArgumentException error) { status.text = error.Message; }
+            catch (ArgumentException error) { status.text = TimetableText.OperationError(error.Message); }
         }
 
         internal int IntervalDuration(BusTimetablePeriodInput selection)
@@ -899,9 +906,9 @@ namespace CIM2.Bus
                     DaySchedule nextUp = ReadDay(pages, Direction.Up, next);
                     upDepartures = PreviewDepartures(Direction.Up, day, up, nextUp);
                 }
-                string label = GroupNames[group];
+                string label = TimetableText.Group(group);
                 if (group == 0)
-                    label = SameWeekdayDepartures(downDepartures, upDepartures) ? label : "周一（周一至周四预览）";
+                    label = SameWeekdayDepartures(downDepartures, upDepartures) ? label : TimetableText.Local("周一（周一至周四预览）", "Mon (Mon–Thu preview)");
                 string displayName = binding.EditingTemplate ? templateNameText : binding.LineName;
                 string title = BusTimetablePreview.BuildTitle(displayName, label);
                 if (preview == null)
@@ -1028,7 +1035,7 @@ namespace CIM2.Bus
                 if (!legacyMode) draft = TrimForSave(draft);
                 string error = binding.Apply(draft);
                 if (String.IsNullOrEmpty(error)) Close();
-                else status.text = error;
+                else status.text = TimetableText.OperationError(error);
             }
             catch (ArgumentException error)
             {
@@ -1065,16 +1072,16 @@ namespace CIM2.Bus
             defaultSource.m_options = DefaultMenuOptions(names);
             defaultSource.SetValue(DefaultSelectionIndex(defaultSource.m_options, selectedName));
             selectedDefaultName = defaultSource.m_options[defaultSource.m_selected];
-            NativeTimetableControls.SetText(defaultSource.m_label, "载入默认");
+            NativeTimetableControls.SetText(defaultSource.m_label, TimetableText.Local("载入默认", "Load Preset"));
         }
 
         internal static string[] DefaultMenuOptions(string[] names)
         {
             var options = new string[3 + (names == null ? 0 : names.Length)];
-            options[0] = "均衡";
-            options[1] = "大客流";
+            options[0] = TimetableText.Local("均衡", "Balanced");
+            options[1] = TimetableText.Local("大客流", "High demand");
             if (names != null) Array.Copy(names, 0, options, 2, names.Length);
-            options[options.Length - 1] = "+ 创建时刻表";
+            options[options.Length - 1] = TimetableText.Local("+ 创建时刻表", "+ New Preset");
             return options;
         }
 
@@ -1088,6 +1095,7 @@ namespace CIM2.Bus
 
         internal static BusTimetableCopySource ResolveDefaultTemplate(string name, BusTimetableReadTemplate read, bool dual)
         {
+            name = TimetableText.PresetKey(name);
             BusTimetableCopySource source = read == null ? null : read(name);
             if (source == null && (name == "均衡" || name == "大客流"))
             {
@@ -1107,11 +1115,11 @@ namespace CIM2.Bus
             if (closing || !binding.EditingTemplate || templateNameDialog != null) return;
             if (binding.NameDialogPrefab == null)
             {
-                status.text="无法读取原生命名对话框。";
+                status.text=TimetableText.Local("无法读取原生命名对话框。", "Rename dialog unavailable.");
                 return;
             }
             string name=templateNameText ?? String.Empty;
-            string titleParameter=name.Length==0 ? "默认时刻表" : name;
+            string titleParameter=name.Length==0 ? TimetableText.Local("默认时刻表", "Timetable Preset") : name;
             templateNameDialog=(InputDialog)binding.NameDialogPrefab.CreateInstance(gameObject,
                 "ok=OnBusTemplateNameOK,title-parameter="+titleParameter.Replace(',', '<')+
                 ",title=editnamepattern,max-length=6,input="+name.Replace(',', '<'));
@@ -1124,7 +1132,7 @@ namespace CIM2.Bus
             if(!ValidTemplateName(name))
             {
                 templateNameDialog.m_cancelOK=true;
-                status.text="请输入一至六个字的模板名称。";
+                status.text=TimetableText.Local("请输入一至六个字的模板名称。", "Use 1–6 characters for the preset name.");
                 return;
             }
             templateNameText=name;
@@ -1135,8 +1143,8 @@ namespace CIM2.Bus
 
         internal static string EditorTitle(BusTimetableBinding source,string name)
         {
-            return source.EditingTemplate ? "默认时刻表："+(name ?? String.Empty)
-                : "时刻表："+(source.LineName ?? String.Empty);
+            return source.EditingTemplate ? TimetableText.Local("默认时刻表：", "Timetable Preset: ")+(name ?? String.Empty)
+                : TimetableText.Local("时刻表：", "Timetable: ")+(source.LineName ?? String.Empty);
         }
 
         internal static bool ValidTemplateName(string name)
@@ -1158,7 +1166,7 @@ namespace CIM2.Bus
                 CapturePage();
                 OpenTemplateEditor(CreateTemplateDefaults(binding.DualDispatch), null);
             }
-            catch (ArgumentException error) { status.text = error.Message; }
+            catch (ArgumentException error) { status.text = TimetableText.OperationError(error.Message); }
         }
 
         internal static BusTimetableCopySource CreateTemplateDefaults(bool dual)
@@ -1177,7 +1185,7 @@ namespace CIM2.Bus
         {
             if (templateEditor != null) { templateEditor.Focus(); return; }
                 templateEditor = Open(prefab, new BusTimetableBinding {
-                    LineName = String.IsNullOrEmpty(name) ? "创建默认时刻表" : name,
+                    LineName = String.IsNullOrEmpty(name) ? TimetableText.Local("创建默认时刻表", "New Timetable Preset") : name,
                     TemplateName = name,
                     NameDialogPrefab = binding.NameDialogPrefab,
                     PeriodIcons = binding.PeriodIcons,
@@ -1197,9 +1205,9 @@ namespace CIM2.Bus
                     Apply = delegate(BusTimetableDraft template)
                     {
                         string savedName = (templateEditor.templateNameText ?? String.Empty).Trim();
-                        if (!ValidTemplateName(savedName)) return "请输入一至六个字的模板名称。";
+                        if (!ValidTemplateName(TimetableText.PresetKey(savedName))) return TimetableText.Local("请输入一至六个字的模板名称。", "Use 1–6 characters for the preset name.");
                         string selectedName = defaultSource.m_options[defaultSource.m_selected];
-                        string error = binding.SaveTemplate(savedName, template);
+                        string error = binding.SaveTemplate(TimetableText.PresetKey(savedName), template);
                         if (String.IsNullOrEmpty(error)) RefreshTemplateChoices(selectedName);
                         return error;
                     }
@@ -1214,13 +1222,13 @@ namespace CIM2.Bus
             if (selected == defaultSource.m_options.Length - 1)
             {
                 defaultSource.SetValue(DefaultSelectionIndex(defaultSource.m_options, selectedDefaultName));
-                NativeTimetableControls.SetText(defaultSource.m_label, "载入默认");
+                NativeTimetableControls.SetText(defaultSource.m_label, TimetableText.Local("载入默认", "Load Preset"));
                 OnBusCreateTemplate();
                 return;
             }
             OnBusDefault();
             defaultSource.SetValue(DefaultSelectionIndex(defaultSource.m_options, selectedDefaultName));
-            NativeTimetableControls.SetText(defaultSource.m_label, "载入默认");
+            NativeTimetableControls.SetText(defaultSource.m_label, TimetableText.Local("载入默认", "Load Preset"));
         }
 
         internal void EditDefaultTemplate(int selected)
@@ -1231,7 +1239,7 @@ namespace CIM2.Bus
                 string name = defaultSource.m_options[selected];
                 OpenTemplateEditor(ResolveDefaultTemplate(name, binding.ReadTemplate, false), name);
             }
-            catch (ArgumentException error) { status.text = error.Message; }
+            catch (ArgumentException error) { status.text = TimetableText.OperationError(error.Message); }
         }
 
         private void OnBusDefault()
@@ -1244,7 +1252,7 @@ namespace CIM2.Bus
                 ReplaceDraft(defaults, false);
                 selectedDefaultName = defaultSource.m_options[defaultSource.m_selected];
             }
-            catch (ArgumentException error) { status.text = error.Message; }
+            catch (ArgumentException error) { status.text = TimetableText.OperationError(error.Message); }
         }
 
         private void OnBusCopy()
@@ -1265,7 +1273,7 @@ namespace CIM2.Bus
                 if (source == null) throw new ArgumentException("来源线路的班表已不可用。");
                 ReplaceDraft(source, true);
             }
-            catch (ArgumentException error) { status.text = error.Message; }
+            catch (ArgumentException error) { status.text = TimetableText.OperationError(error.Message); }
         }
 
         private void OnBusCopyMenu()
@@ -1338,7 +1346,7 @@ namespace CIM2.Bus
             if (source.EditingTemplate && source.CopySourceNames == null) return new string[0];
             string[] lines = source.CopySourceNames ?? new string[0];
             var labels = new string[GroupDays.Length + lines.Length];
-            for (int i = 0; i < GroupDays.Length; i++) labels[i] = GroupNames[i] + "时刻表";
+            for (int i = 0; i < GroupDays.Length; i++) labels[i] = TimetableText.English ? TimetableText.Group(i) + " timetable" : TimetableText.Group(i) + "时刻表";
             Array.Copy(lines, 0, labels, GroupDays.Length, lines.Length);
             return labels;
         }
@@ -1678,21 +1686,37 @@ namespace CIM2.Bus
                 return false;
             }
 
-            internal int ConnectBoundary(int index, int field)
+            internal int ConnectBoundary(int index, int field, string previousText)
             {
                 bool start = field == TimetableValue.Start;
                 int neighbourIndex = index + (start ? -1 : 1);
                 if (neighbourIndex < 0 || neighbourIndex >= Rows.Length) return -1;
+                TimetableRowDraft row = Rows[index];
+                string currentText = start ? row.Start : row.End;
+                ServicePeriod[] before;
+                if (start) row.Start = previousText;
+                else row.End = previousText;
+                try { before = ReadRow(index); }
+                finally
+                {
+                    if (start) row.Start = currentText;
+                    else row.End = currentText;
+                }
                 ServicePeriod[] adjusted = ReadRow(index);
                 ServicePeriod[] neighbour = ReadRow(neighbourIndex);
+                bool linked = false;
                 for (int day = 0; day < adjusted.Length; day++)
                 {
-                    if (adjusted[day] == null || neighbour[day] == null) continue;
+                    if (before[day] == null || adjusted[day] == null || neighbour[day] == null) continue;
                     ServicePeriod period = neighbour[day];
+                    if (start ? period.EndTicks != before[day].StartTicks
+                        : period.StartTicks != before[day].EndTicks) continue;
                     neighbour[day] = start
                         ? Retime(period, period.StartTicks, adjusted[day].StartTicks)
                         : Retime(period, adjusted[day].EndTicks, period.EndTicks);
+                    linked = true;
                 }
+                if (!linked) return -1;
                 StoreRow(neighbourIndex, neighbour);
                 return neighbourIndex;
             }
@@ -1747,7 +1771,7 @@ namespace CIM2.Bus
                     catch (ArgumentException error)
                     {
                         throw new ArgumentException(String.Format("{0} {1}第 {2} 段：{3}", DayNames[operatingDay],
-                            direction == Direction.Down ? "下行" : "上行", i + 1, error.Message));
+                            direction == Direction.Down ? TimetableText.Local("下行", "Outbound") : TimetableText.Local("上行", "Inbound"), i + 1, error.Message));
                     }
                 }
                 return new DaySchedule(direction, operatingDay, periods);
@@ -1775,7 +1799,7 @@ namespace CIM2.Bus
                 ServicePeriod range = (original ?? fallback).WithLargestVehiclePreference();
                 Start = initialStart = TimetableValue.Format(TimetableValue.Start, range.StartMinute);
                 End = initialEnd = TimetableValue.Format(TimetableValue.End, range.EndMinute);
-                Interval = initialInterval = range.IsSingle ? "单班" : TimetableValue.Format(TimetableValue.Interval,
+                Interval = initialInterval = range.IsSingle ? TimetableValue.Format(TimetableValue.Interval, ServicePeriod.FirstOnly) : TimetableValue.Format(TimetableValue.Interval,
                     range.IntervalMinutes == 0 ? 10 : range.IntervalMinutes);
                 Stopped = initialStopped = range.IntervalMinutes == 0 && !range.IsSingle;
                 PreferSize = range.PreferSize;
@@ -1897,8 +1921,8 @@ namespace CIM2.Bus
 
         internal static string Format(int field, int value)
         {
-            if (field == Interval) return value == ServicePeriod.FirstOnly ? "单班" : value == ServicePeriod.FirstAndLast
-                ? "首尾" : value.ToString(CultureInfo.InvariantCulture);
+            if (field == Interval) return value == ServicePeriod.FirstOnly ? TimetableText.Local("单班", "Single") : value == ServicePeriod.FirstAndLast
+                ? TimetableText.Local("首尾", "First/last") : value.ToString(CultureInfo.InvariantCulture);
             value %= Calendar.MinutesPerDay;
             return String.Format(CultureInfo.InvariantCulture, "{0:00}:{1:00}", value / 60, value % 60);
         }
@@ -1909,8 +1933,8 @@ namespace CIM2.Bus
             if (String.IsNullOrEmpty(text)) return false;
             if (field == Interval)
             {
-                if (text == "单班") { value = ServicePeriod.FirstOnly; return true; }
-                if (text == "首尾") { value = ServicePeriod.FirstAndLast; return true; }
+                if (text == "单班" || String.Equals(text, "Single", StringComparison.OrdinalIgnoreCase)) { value = ServicePeriod.FirstOnly; return true; }
+                if (text == "首尾" || String.Equals(text, "First/last", StringComparison.OrdinalIgnoreCase)) { value = ServicePeriod.FirstAndLast; return true; }
                 return Int32.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value)
                     && value > 0;
             }
@@ -2027,6 +2051,7 @@ namespace CIM2.Bus
         {
             Selection.Select();
             Deselect();
+            string previousText = connectedText;
             int minutes;
             if (!TimetableValue.TryRead(Text, field, out minutes)) minutes = edit.m_time.Hour * 60 + edit.m_time.Minute;
             int next = field == TimetableValue.Interval
@@ -2034,7 +2059,7 @@ namespace CIM2.Bus
                 : TimetableValue.Step(field, minutes, (int)value);
             Text = TimetableValue.Format(field, next);
             if (field == TimetableValue.Interval) owner.DraftChanged();
-            else owner.BoundaryChanged(Selection, field);
+            else if (Text != previousText) owner.BoundaryChanged(Selection, field, previousText);
         }
 
         private void OnSelect(bool selected)
@@ -2056,8 +2081,9 @@ namespace CIM2.Bus
             if (field != TimetableValue.Interval && Text != connectedText && Text.Length == 5 &&
                 TimetableValue.TryRead(Text, field, out minutes))
             {
+                string previousText = connectedText;
                 connectedText = Text;
-                owner.BoundaryChanged(Selection, field);
+                owner.BoundaryChanged(Selection, field, previousText);
             }
             else owner.DraftChanged();
         }
@@ -2180,7 +2206,7 @@ namespace CIM2.Bus
             NativeTimetableControls.Move(panel.transform, origin.x, origin.y - 13 - height / 2f);
 
             menu.empty = NativeTimetableControls.Label(prefab.m_titleLabel, menu.transform,
-                -width / 2 + 8, height / 2 - 13, "没有匹配的时刻表");
+                -width / 2 + 8, height / 2 - 13, TimetableText.Local("没有匹配的时刻表", "No matching timetables"));
             menu.rows = new Button[count];
             menu.styles = new CreateRowStyle[count];
             menu.scroll = NativeTimetableControls.PreviewScroll(prefab, panel, 0, 0,
@@ -2303,8 +2329,8 @@ namespace CIM2.Bus
                 {
                     var tooltip = (Tooltip)row.GetComponent(typeof(Tooltip));
                     if (tooltip == null) tooltip = (Tooltip)row.gameObject.AddComponent(typeof(Tooltip));
-                    tooltip.m_tooltipText = isCreate ? "创建默认时刻表" :
-                        "左键单击应用该默认时刻表\n右键单击编辑该默认时刻表";
+                    tooltip.m_tooltipText = isCreate ? TimetableText.Local("创建默认时刻表", "New Timetable Preset") :
+                        TimetableText.Local("左键单击应用该默认时刻表\n右键单击编辑该默认时刻表", "Left-click to apply this preset\nRight-click to edit this preset");
                 }
             }
         }
@@ -2429,6 +2455,10 @@ namespace CIM2.Bus
 
         internal static string Message(bool toNew)
         {
+            if (TimetableText.English)
+                return toNew
+                    ? "Switch to the new timetable?\nThe legacy timetable will be converted to service periods using average headways. Directional timetables will be enabled. Both directions will start with the same timetable.\nSelect “Legacy Timetable” to switch back."
+                    : "Switch to the legacy timetable?\nThe new timetable will be converted using average headways by service period. Directional timetables will be disabled for this save.\nSelect “New Timetable” to switch back.";
             return toNew
                 ? "确定使用新时刻表吗？\n将按原时刻表自动按平均间隔转换为新时刻表，并启用上下行功能，上下行线路将默认使用同一时刻表。\n可通过“使用原时刻表”按钮切换回原时刻表。"
                 : "确定使用原时刻表吗？\n将打开原始时刻表编辑器，自动按运营时段平均间隔转换为原时刻表。新时刻表及上下行功能将在该存档被禁用，\n可通过“使用新时刻表”按钮切换回新时刻表。";
@@ -2436,6 +2466,8 @@ namespace CIM2.Bus
 
         internal static string RemoveMessage()
         {
+            if (TimetableText.English)
+                return "Delete this service period? This cannot be undone.\nChoose how to fill the gap.\n“Leave Gap” removes this period.\n“Extend Previous” extends the previous service period.\n“Extend Next” extends the next service period.";
             return "确定删除本时段？删除后不可恢复。\n请选择由什么时段补足：\n"
                 + "“不补足”表示该时段从时刻表中直接删除；\n"
                 + "“前一时段”表示前一发班时段覆盖该时段；\n"
@@ -2460,12 +2492,14 @@ namespace CIM2.Bus
                         if (end < paragraph.Length && (KeepWithPrevious.IndexOf(paragraph[end]) >= 0
                             || "“（".IndexOf(paragraph[end - 1]) >= 0)) continue;
                         lastFit = end;
-                        if (BreakAfter.IndexOf(paragraph[end - 1]) >= 0) lastClause = end;
+                        if (BreakAfter.IndexOf(paragraph[end - 1]) >= 0 || Char.IsWhiteSpace(paragraph[end - 1])
+                            || (end < paragraph.Length && Char.IsWhiteSpace(paragraph[end]))) lastClause = end;
                     }
                     int wrappedAt = lastFit == paragraph.Length || lastClause == start
                         ? Math.Max(start + 1, lastFit) : lastClause;
-                    lines.Add(paragraph.Substring(start, wrappedAt - start));
+                    lines.Add(paragraph.Substring(start, wrappedAt - start).TrimEnd());
                     start = wrappedAt;
+                    while (start < paragraph.Length && Char.IsWhiteSpace(paragraph[start])) start++;
                 }
             }
             return String.Join("\n", lines.ToArray());
@@ -2475,7 +2509,7 @@ namespace CIM2.Bus
         {
             if (!titleSet)
             {
-                NativeTimetableControls.SetText(Dialog.m_titleLabel, "切换时刻表");
+                NativeTimetableControls.SetText(Dialog.m_titleLabel, TimetableText.Local("切换时刻表", "Switch Timetable"));
                 titleSet = true;
             }
 
@@ -2488,8 +2522,27 @@ namespace CIM2.Bus
             if (font == lastFont && Mathf.Approximately(width, lastWidth)) return;
             lastFont = font;
             lastWidth = width;
-            NativeTimetableControls.SetText(label, WrapMessage(Message(ToNew), width,
-                delegate(string text) { return font.CalculatePrintedSize(text, false).x; }));
+            string text = WrapMessage(Message(ToNew), width,
+                delegate(string line) { return font.CalculatePrintedSize(line, false).x; });
+            if (TimetableText.English)
+            {
+                Vector3 frame = Dialog.m_background.transform.localScale;
+                Transform ok = Dialog.transform.Find("OK Button");
+                Transform cancel = Dialog.transform.Find("Cancel Button");
+                float scale = Mathf.Max(1f, Mathf.Abs(label.transform.localScale.y));
+                float textBottom = label.transform.localPosition.y - font.CalculatePrintedSize(text, false).y * scale;
+                float buttonTop = Mathf.Max(ok.localPosition.y + ((BoxCollider)ok.collider).size.y / 2f,
+                    cancel.localPosition.y + ((BoxCollider)cancel.collider).size.y / 2f);
+                int growth = Mathf.CeilToInt(Mathf.Max(0f, buttonTop + 8f - textBottom));
+                if (growth > 0)
+                {
+                    NativeTimetableControls.ResizeDialog(Dialog, Dialog.m_titleLabel, (int)frame.x, (int)frame.y + growth);
+                    NativeTimetableControls.Move(label.transform, label.transform.localPosition.x, label.transform.localPosition.y + growth / 2f);
+                    NativeTimetableControls.Move(ok, ok.localPosition.x, ok.localPosition.y - growth / 2f);
+                    NativeTimetableControls.Move(cancel, cancel.localPosition.x, cancel.localPosition.y - growth / 2f);
+                }
+            }
+            NativeTimetableControls.SetText(label, text);
         }
     }
 }

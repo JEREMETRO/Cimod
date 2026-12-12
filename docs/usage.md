@@ -2,7 +2,7 @@
 
 ## 安装与首次保存
 
-Cimod 适用于 Windows 上的 Cities in Motion 2 v1.6.3。[下载完整便携包](https://github.com/JEREMETRO/Cimod/releases/tag/v0.3.3)并解压。完整便携包随附 64 位运行组件。
+Cimod 适用于 Windows 上的 Cities in Motion 2 v1.6.3。[下载完整便携包](https://github.com/JEREMETRO/Cimod/releases/tag/v0.3.6)并解压。完整便携包随附 64 位运行组件。
 
 1. 退出游戏及编辑同一 DLL 的其他工具，运行 `Cimod.exe`。
 2. 选择游戏安装目录中的 `CIM2_Data/Managed/Assembly-CSharp.dll`，等待读取完成。

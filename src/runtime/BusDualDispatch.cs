@@ -10,11 +10,39 @@ namespace CIM2.Bus
         static readonly object Gate = new object();
         // Readers include route workers. Only publish complete immutable maps,
         // weekly patterns and stop arrays; cursors belong to the simulation thread.
-        static object publishedPlans = new Dictionary<LineData, Plan>();
+        static object publishedPlans = new PlanRegistry(new Dictionary<LineData, Plan>());
         static Dictionary<LineData, Plan> plans
         {
-            get { return (Dictionary<LineData, Plan>)Thread.VolatileRead(ref publishedPlans); }
-            set { Thread.VolatileWrite(ref publishedPlans,value); }
+            get { return ((PlanRegistry)Thread.VolatileRead(ref publishedPlans)).ByLine; }
+            set { Thread.VolatileWrite(ref publishedPlans,new PlanRegistry(value)); }
+        }
+
+        sealed class PlanRegistry
+        {
+            internal readonly Dictionary<LineData, Plan> ByLine;
+            internal readonly Dictionary<DepotData, List<Plan>> ByDepot = new Dictionary<DepotData, List<Plan>>();
+
+            internal PlanRegistry(Dictionary<LineData, Plan> byLine)
+            {
+                ByLine = byLine;
+                foreach (Plan plan in byLine.Values)
+                {
+                    if (plan.Split < 0 || plan.Offline) continue;
+                    AddDepot(plan.Main, plan);
+                    AddDepot(plan.Secondary, plan);
+                }
+            }
+
+            void AddDepot(DepotData depot, Plan plan)
+            {
+                List<Plan> list;
+                if (!ByDepot.TryGetValue(depot, out list))
+                {
+                    list = new List<Plan>();
+                    ByDepot.Add(depot, list);
+                }
+                list.Add(plan);
+            }
         }
 
         internal sealed class Phase
@@ -42,6 +70,7 @@ namespace CIM2.Bus
             public LineData Line;
             public LineData.Stop[] Stops;
             public int Split;
+            public int DownUnload, UpUnload;
             public DepotData Main, Secondary;
             public Timetable[] Tables;
             public Cursor[] Cursors = new Cursor[] { new Cursor(), new Cursor() };
@@ -96,6 +125,7 @@ namespace CIM2.Bus
             line.m_depot=first;
             return true;
         }
+
         static int ComparePhases(Phase a, Phase b)
         {
             int comparison = a.Time.CompareTo(b.Time);
@@ -144,6 +174,11 @@ namespace CIM2.Bus
             Plan next = new Plan();
             next.Line=line; next.Stops=line.m_stops; next.Main=line.m_depot; next.Split=SecondaryIndex(line);
             next.Secondary=next.Split<0 ? null : (DepotData)next.Stops[next.Split].m_stop;
+            if (next.Split >= 0)
+            {
+                next.DownUnload = LastPassengerStop(next, 1, next.Split);
+                next.UpUnload = LastPassengerStop(next, next.Split + 1, next.Stops.Length);
+            }
             LineData.TimeTable[] native = null;
             try
             {
@@ -501,23 +536,54 @@ namespace CIM2.Bus
             Dispatch(p,0,now); Dispatch(p,1,now);
             return true;
         }
+
+        static int ReceivingTerminal(Plan plan, LineData.Vehicle trip)
+        {
+            if (trip == null || trip.m_vehicle == null || trip.m_depotVehicle == null) return -1;
+            DepotData origin = trip.m_depotVehicle.m_depot;
+            if (origin != plan.Main && origin != plan.Secondary) return -1;
+            return origin == plan.Main ? plan.Split : 0;
+        }
+
+        static bool StoppedAt(Plan plan, LineData.Vehicle trip, int index)
+        {
+            return index >= 0 && trip.m_nextStopIndex == index && trip.m_waitingForPath == -1 &&
+                plan.Stops[index].m_stoppedVehicle == trip;
+        }
+
+        static int LastPassengerStop(Plan plan, int first, int end)
+        {
+            for (int slot = end - 1; slot >= first; slot--)
+                if (IsPassengerSlot(plan, slot)) return slot;
+            return -1;
+        }
+
+        public static bool NeedsTerminalAlight(LineData.Vehicle trip)
+        {
+            Plan plan = trip == null ? null : Find(trip.m_line);
+            if (plan == null || plan.Split < 0 || plan.Offline || !Bound(plan)) return false;
+            int terminal = ReceivingTerminal(plan, trip);
+            return terminal >= 0 && (StoppedAt(plan, trip, terminal) ||
+                StoppedAt(plan, trip, terminal == plan.Split ? plan.DownUnload : plan.UpUnload));
+        }
+
         public static bool TryCompleteAtDepot(LineData line,int vehicleIndex)
         {
             Plan p=Find(line);
             if(p==null || p.Split<0 || !Bound(p) || line.m_vehicles==null || vehicleIndex<0 ||
                 vehicleIndex>=line.m_vehicles.Length)return false;
             LineData.Vehicle trip=line.m_vehicles[vehicleIndex];
-            if(trip==null || trip.m_vehicle==null || trip.m_depotVehicle==null)return false;
-            if(IsLegacy(p,trip))return false;
+            int terminal=ReceivingTerminal(p,trip);
+            if(terminal<0)return false;
+            bool atDepot=StoppedAt(p,trip,terminal);
+            if(!atDepot && !StoppedAt(p,trip,terminal==p.Split ? p.DownUnload : p.UpUnload))return false;
             DepotData origin=trip.m_depotVehicle.m_depot;
-            if(origin!=p.Main && origin!=p.Secondary)return false;
-            int terminal=origin==p.Main ? p.Split : 0;
-            if(trip.m_nextStopIndex!=terminal || trip.m_waitingForPath!=-1 ||
-                p.Stops[terminal].m_stoppedVehicle!=trip)return false;
+            trip.m_nextDeparture=0;
             // Ordinary articulated buses can have prefab trailers even when
             // there is only one persistent DepotData.Vehicle inventory entry.
             for(VehicleData body=trip.m_vehicle; body!=null; body=body.m_trailer)
                 if(body.m_passengerCount!=0)return true;
+            if(!atDepot)return false; // Empty vehicle continues to the receiving depot on its native path.
             string error;
             if(DepotTransfer.TryArrive(origin,terminal==0?p.Main:p.Secondary,trip.m_depotVehicle,out error))
                 line.RemoveVehicle(vehicleIndex);
@@ -532,6 +598,46 @@ namespace CIM2.Bus
             if(trip==null || trip.m_line!=line || trip.m_vehicle==null || trip.m_depotVehicle==null)return false;
             DepotData.Vehicle bus=trip.m_depotVehicle;
             return main!=null && bus.m_depot==main && bus.m_lineVehicle==trip && bus.m_entryTime==-1;
+        }
+
+        public static int DisplayedDepotTotal(DepotData depot)
+        {
+            // Native ownership stays with the source until a successful transfer.
+            // Attribute each live departure to its receiving depot for display only.
+            long total = depot.m_totalVehicles;
+            List<Plan> linkedPlans;
+            var registry = (PlanRegistry)Thread.VolatileRead(ref publishedPlans);
+            if (!registry.ByDepot.TryGetValue(depot, out linkedPlans)) return (int)total;
+            foreach (Plan plan in linkedPlans)
+            {
+                LineData.Vehicle[] trips = plan.Line.m_vehicles;
+                if (trips == null || plan.NativeOnly || !Bound(plan)) continue;
+                foreach (LineData.Vehicle trip in trips)
+                {
+                    int terminal = ReceivingTerminal(plan, trip);
+                    if (terminal < 0 || IsLegacy(plan, trip)) continue;
+                    DepotData.Vehicle vehicle = trip.m_depotVehicle;
+                    DepotData origin = vehicle.m_depot;
+                    if (!IsTripFrom(plan.Line, trip, origin)) continue;
+                    int next = trip.m_nextStopIndex;
+                    bool down = terminal == plan.Split;
+                    bool onDirection = down ? next > 0 && next <= plan.Split :
+                        next == 0 || (next > plan.Split && next < plan.Stops.Length);
+                    if (!onDirection) continue;
+
+                    int amount = 1;
+                    DepotData.Vehicle[] cars = vehicle.m_cars;
+                    if (cars != null && cars.Length != 0)
+                    {
+                        amount = 0;
+                        foreach (DepotData.Vehicle car in cars)
+                            if (car != null && !Object.ReferenceEquals(car.m_prefab, null) &&
+                                (int)car.m_prefab.m_sizeClass == 4) amount++;
+                    }
+                    total += origin == depot ? -amount : amount;
+                }
+            }
+            return (int)Math.Max(depot.m_freeVehicles, Math.Min(Int32.MaxValue, total));
         }
 
         static bool IsLegacy(Plan plan,LineData.Vehicle trip)

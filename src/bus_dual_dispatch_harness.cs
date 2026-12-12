@@ -114,9 +114,13 @@ public static class BusDualDispatchHarness
         Need(BusDualDispatch.GetLastOrdinal(line,Direction.Up)==0 &&
              BusDualDispatch.GetLastDeparture(line,Direction.Up)==tick+5*Minute,"persistent directional cursor");
         Need(!BusDualDispatch.TryCompleteAtDepot(line,1),"in transit never transferred");
+        Need(!BusDualDispatch.NeedsTerminalAlight(fromB),"passengers cannot be removed in transit");
         fromB.m_nextStopIndex=0;fromB.m_waitingForPath=-1;line.m_stops[0].m_stoppedVehicle=fromB;
         fromB.m_vehicle.m_passengerCount=1;
+        fromB.m_nextDeparture=tick+20*Minute;
+        Need(BusDualDispatch.NeedsTerminalAlight(fromB),"a receiving garage must request the native forced unload");
         Need(BusDualDispatch.TryCompleteAtDepot(line,1) && line.m_vehicles.Length==2,"wait for unloading");
+        Need(fromB.m_nextDeparture==0,"terminal arrival clears a native through-trip reservation");
         fromB.m_vehicle.m_passengerCount=0;
         fromB.m_vehicle.m_trailer=Blank<VehicleData>();fromB.m_vehicle.m_trailer.m_passengerCount=1;
         Need(BusDualDispatch.TryCompleteAtDepot(line,1) && line.m_vehicles.Length==2,
@@ -195,7 +199,7 @@ public static class BusDualDispatchHarness
         line.m_stops=new LineData.Stop[]{At(a,0),At(Passenger(),0),At(Passenger(),3)};
         Need(BusDualDispatch.TryRegister(line,down,null,out error) && !BusDualDispatch.TryTickSpawning(line) &&
              line.m_timeTables.Length==1 && line.m_timeTables[0].m_rows.Length==2,"single retains original dispatch with exact native rows");
-        LegacyLoop(line,a,b,down,up);
+        LegacyLoop(line,a,Depot(state,owner,type,40),down,up);
         ModeRoundTrip(state,owner,false);
         ModeRoundTrip(state,owner,true);
         System.Console.WriteLine("PASS native road, water and custom train creation/arrival/return, single-depot train configuration, trip identities; path submission is a recorder");
@@ -287,19 +291,33 @@ public static class BusDualDispatchHarness
         Need(!BusDualDispatch.IsLegacyTrip(line,old),"wrong trip with same local vehicle number does not match");
         BusDualDispatch.RestoreLegacyTrips(line,ids,departures);
         Need(BusDualDispatch.TryRegister(line,down,up,out error)&&BusDualDispatch.IsLegacyTrip(line,old),"editing preserves the old active trip");
-        old.m_nextStopIndex=2;old.m_vehicle.m_errorState=(VehicleData.ErrorState)4;
-        old.m_vehicle.m_passengerCount=1;line.m_stops[2].m_stoppedVehicle=old;
+        old.m_nextStopIndex=1;old.m_vehicle.m_errorState=(VehicleData.ErrorState)4;
+        old.m_vehicle.m_passengerCount=1;line.m_stops[1].m_stoppedVehicle=old;
         MethodInfo running=typeof(LineData).GetMethod("TickRunningVehicles",BindingFlags.Instance|BindingFlags.NonPublic);
+        Need(second.m_freeVehicles==0 && second.m_totalVehicles==0,"new secondary stock starts empty");
         running.Invoke(line,null);
-        Need(old.m_nextStopIndex==3 && old.m_waitingForPath==2 && old.m_vehicle.m_passengerCount==1,
-             "old passenger crosses the new secondary garage aboard their original native vehicle");
-        old.m_vehicle.m_passengerCount=0;old.m_vehicle.m_stopTimer=301;
-        old.m_nextStopIndex=0;old.m_waitingForPath=-1;line.m_stops[0].m_stoppedVehicle=old;line.m_stops[2].m_stoppedVehicle=null;
-        int vehicles=line.m_vehicles.Length, stock=main.m_freeVehicles;
+        Need(old.m_nextStopIndex==1 && old.m_waitingForPath==-1 && BusDualDispatch.NeedsTerminalAlight(old),
+             "old trip unloads at the final passenger stop rather than entering the secondary with riders");
+        old.m_vehicle.m_passengerCount=0;
         running.Invoke(line,null);
-        Need(old.m_nextStopIndex==-1,"original loop terminates at the main depot");
+        Need(old.m_nextStopIndex==2 && old.m_waitingForPath==1 && second.m_freeVehicles==0,
+             "the empty vehicle takes the native path to the depot");
+        line.m_stops[1].m_stoppedVehicle=null;
+        old.m_waitingForPath=-1;line.m_stops[2].m_stoppedVehicle=old;
+        int vehicles=line.m_vehicles.Length;
+        DepotData.Vehicle transferred=old.m_depotVehicle;
         running.Invoke(line,null);
-        Need(line.m_vehicles.Length==vehicles-1 && main.m_freeVehicles==stock+1 && old.m_depotVehicle.m_depot==main &&
-             !BusDualDispatch.IsLegacyTrip(line,old),"original vehicle returns to the main public pool once and loses the trip exemption");
+        Need(line.m_vehicles.Length==vehicles-1 && second.m_freeVehicles==1 && transferred.m_depot==second &&
+             transferred.m_entryTime>=0 && transferred.m_lineVehicle==null,
+             "after clearing passengers the original trip ends inside the new secondary");
+        line.m_stops[2].m_pathDirty=false; // The harness replaces asynchronous road submission with a recorder.
+        line.m_gameState.m_simulationTime=line.m_gameState.m_simulationTime.Date.AddHours(5);
+        Need(BusDualDispatch.TryTickSpawning(line) && second.m_freeVehicles==1 &&
+             transferred.m_lineVehicle==null,"no departure from the new depot before the next inbound timetable");
+        line.m_gameState.m_simulationTime=line.m_gameState.m_simulationTime.Date.AddHours(6).AddMinutes(5);
+        Need(BusDualDispatch.TryTickSpawning(line) && transferred.m_lineVehicle!=null &&
+             !Object.ReferenceEquals(old,transferred.m_lineVehicle) &&
+             transferred.m_lineVehicle.m_departure==line.m_gameState.m_simulationTime.Ticks,
+             "the transferred vehicle starts a new trip only at its scheduled departure");
     }
 }

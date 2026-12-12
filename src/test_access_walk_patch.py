@@ -132,7 +132,14 @@ class AccessWalkPatchTests(unittest.TestCase):
         new_arrival = arrival_patch._routing_members(self.module)
         allowed = ('::TryBatch(', '::Enroll(', '::Poll(', '::IsCancelled(', '/TransitJob::.ctor(',
                    '::Complete(', '::Cancel(', '::BeginDrain(', '::WakeWalkRequests(',
-                   '::ReturnTimedWork(', '::StepTimedSearch(', '::RelaxTimedLeg(')
+                   '::ReturnTimedWork(', '::StepTimedSearch(', '::RelaxTimedLeg(',
+                   # The current interface reads the direction-specific timetable
+                   # from these existing search and boarding paths.
+                   '::Allowed(', '::ExpandedNextBoard(', '::FailureCore(', '::MeasureTimedPath(',
+                   '::NextBoard(', '::Ready(', '::SearchCorrected(', '::SeedTimedPath(',
+                   '::SegmentAllowed(', '::StageRemaining(', '::StartTimedSearchWithWalk(',
+                   '::TimedBoard(', '::TimedLine(', '::TimingArrival(', '::TimingBoard(',
+                   '::TimingReady(', '::WindowActive(')
         self.assertEqual({key for key in old_arrival if old_arrival[key] != new_arrival[key]},
                          {key for key in old_arrival if any(name in key for name in allowed)})
         self.assertEqual(candidate_percent(self.module), 37)

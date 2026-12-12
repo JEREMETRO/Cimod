@@ -718,9 +718,9 @@ namespace CIM2.Bus
                 state.EnterSimulationData();
                 try
                 {
-                    if (!IsCurrent() || split != BusDualDispatch.SecondaryIndex(line)) return "线路站序已改变，请重新打开排班窗口。";
+                    if (!IsCurrent() || split != BusDualDispatch.SecondaryIndex(line)) return TimetableText.Local("线路站序已改变，请重新打开排班窗口。", "Stops changed. Reopen the timetable.");
                     if (nativeAtOpen != line.m_timeTables || registeredAtOpen != BusDualDispatch.GetSchedule(line, Direction.Down, 0))
-                        return "线路班表在编辑期间已更新，请重新打开排班窗口。";
+                        return TimetableText.Local("线路班表在编辑期间已更新，请重新打开排班窗口。", "Timetable updated elsewhere. Reopen it.");
                     if(IsMultiplayer())
                     {
                         var draft=new SavedLineSchedule(line.m_objectID,DepotId(depot),SecondaryId(line,split),split,
@@ -785,13 +785,13 @@ namespace CIM2.Bus
             LineData source = sources[sourceIndex];
             if (!SameTransportType(source, handler.Line))
             {
-                handler.ShowStatus(window, "请选择同一交通方式的来源线路。");
+                handler.ShowStatus(window, TimetableText.Local("请选择同一交通方式的来源线路。", "Select a route of the same mode."));
                 return false;
             }
             LineData.TimeTable[] tables = source == null ? null : source.m_timeTables;
             int index = window.m_timetableIndex;
             if (tables != null && index >= 0 && index < tables.Length && tables[index] != null) return true;
-            handler.ShowStatus(window, "来源线路没有这一张原班表。");
+            handler.ShowStatus(window, TimetableText.Local("来源线路没有这一张原班表。", "The source route has no matching timetable."));
             return false;
         }
     }
@@ -821,7 +821,7 @@ namespace CIM2.Bus
             // first control row enough to add the return button on the right.
             NativeTimetableControls.CompactLegacyHeader(window);
             NativeTimetableControls.Push(prefab, transform, 312, 201, 130,
-                "使用新时刻表", gameObject, "OnBusNew", null);
+                TimetableText.Local("使用新时刻表", "New Timetable"), gameObject, "OnBusNew", null);
         }
 
         private void OnBusNew()

@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import unittest
 
 SRC = Path(__file__).resolve().parent
@@ -24,8 +25,9 @@ class BusVehicleNeedsTests(unittest.TestCase):
         from bus_native_spawning import _bind, install_native_spawner
         from bus_runtime_import import merge_helpers
 
-        output = ROOT / "jobs/test_workspace/bus-vehicle-needs"
-        output.mkdir(parents=True, exist_ok=True)
+        sys.path.insert(0, str(ROOT / "tools"))
+        from build_provenance import begin, finish
+        output, provenance = begin(ROOT, "bus-vehicle-needs")
         game = ROOT / "data/test_Assembly-CSharp.dll"
         template = output / "Runtime.dll"
         native_game = output / "Assembly-CSharp.dll"
@@ -35,7 +37,7 @@ class BusVehicleNeedsTests(unittest.TestCase):
             f"/r:{MANAGED / 'UnityEngine.dll'}",
         ]
         inputs = [SRC / "runtime" / name for name in (
-            "BusDualDispatch.cs", "BusServiceCalendar.cs", "BusDepotTransfer.cs", "BusVehicleNeeds.cs",
+            "BusDualDispatch.cs", "BusServiceCalendar.cs", "BusDepotTransfer.cs", "BusVehicleNeeds.cs", "BusTimetableText.cs",
         )]
         subprocess.run(
             [*compiler, f"/r:{game}", "/target:library", f"/out:{template}", *map(str, inputs)],
@@ -76,6 +78,7 @@ class BusVehicleNeedsTests(unittest.TestCase):
              str(SRC / "bus_vehicle_needs_harness.cs")],
             check=True,
         )
+        finish(output, provenance, [template, native_game, harness])
         result = subprocess.run(
             [str(harness)], cwd=output, capture_output=True, timeout=30, text=True, encoding="utf-8", errors="replace",
         )

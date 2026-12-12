@@ -7,6 +7,8 @@ BACKUP='CIM2_BusOriginal_'
 # Verify the complete historical contract, including its actual holder, before
 # detaching any helpers. Other components' generated types stay untouched.
 LEGACY_CONTRACTS = {
+    '<PrivateImplementationDetails>{BB97F9B6-BE8D-4A3F-A4F6-F727B58F79A3}':
+        '3f6f6b16c4b78a19bfe1321f6d0d6b6f0995860505f4eaf3688cbbf92d7bc16b',
     '<PrivateImplementationDetails>{18F6F726-CECB-4D74-8348-82EA4E47A033}':
         '9fd952137257357e478585597db95d42235188c873722ad7e690ef56cc10c1f3',
     '<PrivateImplementationDetails>{83062811-D574-46BB-B30E-B886A511FEDB}':
@@ -20,7 +22,7 @@ LEGACY_CONTRACTS = {
     '<PrivateImplementationDetails>{03B56FAB-B735-4056-B9F9-6F1891284678}':
         'c55bebc7ed90aa5f09c340259264c279c8129433691906482e3bcb40976ac41e',
 }
-TARGETS=(('TimetableDialog','CreateInstance',2),('TimetableDialog','OnOK',0),('TimetableDialog','OnCopyTimetable',0),
+LEGACY_TARGETS=(('TimetableDialog','CreateInstance',2),('TimetableDialog','OnOK',0),('TimetableDialog','OnCopyTimetable',0),
          ('TimetableDialog','OnCustomizeOK',1),('TimetableDialog','OnCustomizeCancel',0),
          ('LineData','TickVehicleSpawning',0),('LineData','TickRunningVehicles',0),('LineData','StopsUpdated',0),
          ('LineData','Serialize',1),('LineData','GetObjectData',2),
@@ -30,7 +32,15 @@ TARGETS=(('TimetableDialog','CreateInstance',2),('TimetableDialog','OnOK',0),('T
          ('InfoTool','GetVehiclesByLine',5),
          ('LocalPlayer','FrameFinished',2),('ActionManager/PlayerActionGroup','ApplyAction',1),
          ('ActionManager','ApplyFrame',0),('MainMenu','Start',0))
+TARGETS=LEGACY_TARGETS+(('LineTool','LateUpdate',0),)
 PATH_OWNER='PathManager/PathFindAction'
+PRE_DEPOT_DISPLAY_CONTRACTS = {
+    '<PrivateImplementationDetails>{227DBF1E-63E5-439F-95A8-7CE4A04BC81D}':
+        '4d9813a579e03fcccacf8d844c5ded6f0971a84d2af5e94c828a387b38a03146',
+    # Localized 0.3.6 candidate before the logical viewport correction.
+    '<PrivateImplementationDetails>{15662F78-B0FC-4028-A15E-F8BEE483B70B}':
+        '3747f6bb802ad1b5967b89784161d045fde5bd3a1ab5b399408b705d422cbcad',
+}
 
 
 def _path_method(module):
@@ -51,13 +61,20 @@ def _types(module):
     return {str(t.FullName):t for t in walk(module.Types)}
 
 
-def _targets(module):
+def _targets(module, legacy=False):
     types=_types(module);result={}
-    for owner,name,argc in TARGETS:
+    for owner,name,argc in (LEGACY_TARGETS if legacy else TARGETS):
         choices=[m for m in types[owner].Methods if str(m.Name)==name and m.Parameters.Count==argc]
         if len(choices)!=1:raise RuntimeError('Unknown bus timetable hook: '+owner+'.'+name)
         result[owner+'.'+name]=choices[0]
     return result
+
+
+def _target_backup(method):
+    name=BACKUP+str(method.Name).replace('.','_')
+    params=tuple(str(p.ParameterType.FullName) for p in method.Parameters)
+    return next(m for m in method.DeclaringType.Methods if str(m.Name)==name and
+                tuple(str(p.ParameterType.FullName) for p in m.Parameters)==params)
 
 
 def _clone_body(source,target):
@@ -114,6 +131,8 @@ def _install_hooks(module,helpers):
     targets=_targets(module);backups={key:_backup(m) for key,m in targets.items()}
     _install_vehicle_need_hooks(module,helpers,targets)
     _install_depot_direction_hooks(module,helpers,targets)
+    from depot_vehicle_display import install as install_depot_display
+    install_depot_display(module,_member(helpers,'BusDualDispatch','DisplayedDepotTotal'))
     for native_name,callback in (('OnCustomizeOK','TryAcceptNativeTrain'),('OnCustomizeCancel','TryCancelNativeTrain')):
         method=targets['TimetableDialog.'+native_name];original=method.Body.Instructions[0]
         ops=[I.Create(O.Ldarg_0)]
@@ -142,6 +161,9 @@ def _install_hooks(module,helpers):
         path=_path_method(module);_backup(path)
         install_path_filters(path,helpers[PREFIX+'BusNativeRouting'])
     install_onboard_filter(targets['CitizenData.TickTransport'],helpers[PREFIX+'BusNativeRouting'])
+    from bus_native_spawning import install_depot_transitions
+    install_depot_transitions(targets, _member(helpers,'BusGameAdapter','NormalizeBusMain'),
+        _member(helpers,'BusDualDispatch','NeedsTerminalAlight'))
     info=targets['InfoTool.OnGUI'];native=info.Body.Instructions[0]
     _prepend(info,[I.Create(O.Call,_member(helpers,'BusTimetableWindow','BlocksMapSelection')),
         I.Create(O.Brfalse,native),I.Create(O.Ret)])
@@ -402,7 +424,7 @@ def _method_contract(method):
     return fingerprint(method,native=True,foreign=foreign),method_shape(method,native=True,foreign=foreign)
 
 
-def _verify_peers(module):
+def _verify_peers(module, *, allow_previous_access=False):
     from simulation_optimization import HELPERS as SIMULATION_HELPERS
     if any(module.GetType(name) is not None for name in SIMULATION_HELPERS):
         # Existing peer inspectors read the original simulation entry points.
@@ -417,25 +439,25 @@ def _verify_peers(module):
             module.Write(stream);stream.Position=0
             copy=AssemblyDefinition.ReadAssembly(stream)
             if not remove(copy.MainModule):raise RuntimeError('Incomplete simulation peer')
-            _verify_native_peers(copy.MainModule)
+            _verify_native_peers(copy.MainModule, allow_previous_access=allow_previous_access)
         finally:
             if copy is not None:copy.Dispose()
             stream.Dispose()
         return
-    _verify_native_peers(module)
+    _verify_native_peers(module, allow_previous_access=allow_previous_access)
 
 
-def _verify_native_peers(module):
+def _verify_native_peers(module, *, allow_previous_access=False):
     if any(str(t.FullName).startswith('CIM2MultiplayerSync') for t in module.Types):
         from multiplayer_sync_patch import inspect as inspect_multiplayer
         if not inspect_multiplayer(module)['enabled']:
             raise RuntimeError('Bus timetable multiplayer peer is unverified')
     if module.GetType('CIM2ArrivalMargin') is not None:
         from bus_native_routing import verify_arrival_path_filters
-        verify_arrival_path_filters(module)
+        verify_arrival_path_filters(module, allow_previous_access=allow_previous_access)
 
 
-def contracts(module,owned_names):
+def contracts(module,owned_names,legacy=False):
     from autosave_patch import type_shape,type_header,fingerprint,method_shape
     types=_types(module)
     def method_snapshot(method):
@@ -453,7 +475,7 @@ def contracts(module,owned_names):
                str(p.SetMethod.FullName) if p.SetMethod else None)
               for p in types[name].Properties))
         for name in names}
-    targets={key:_method_contract(method) for key,method in _targets(module).items()}
+    targets={key:_method_contract(method) for key,method in _targets(module,legacy).items()}
     added={str(m.FullName):_method_contract(m) for t in types.values() for m in t.Methods
         if str(m.Name).startswith('CIM2_Bus') and not
         (str(t.FullName)==PATH_OWNER and str(m.Name)==BACKUP+'Execute')}
@@ -482,6 +504,7 @@ def inspect(module):
 
 def inspect_version(module):
     from bus_hook_signatures import INSTALLED,OWNED,PATH_BACKUP,PATH_INSTALLED
+    from depot_vehicle_display import display_sites, has_reader
     types=_types(module)
     present=any(name in types for name in OWNED)
     if not present:
@@ -489,14 +512,19 @@ def inspect_version(module):
             raise RuntimeError('Incomplete bus timetable component')
         return None
     if PREFIX+'Calendar' not in types:raise RuntimeError('Incomplete bus timetable runtime')
-    actual = _canonical(contracts(module, (*OWNED, *LEGACY_CONTRACTS)))
-    if actual == _canonical(INSTALLED):
+    current_holder=any(name in types for name in OWNED if name.startswith('<PrivateImplementationDetails>'))
+    previous_display=any(name in types for name in PRE_DEPOT_DISPLAY_CONTRACTS)
+    legacy=not (current_holder or previous_display)
+    actual = _canonical(contracts(module, (*OWNED, *LEGACY_CONTRACTS, *PRE_DEPOT_DISPLAY_CONTRACTS), legacy=legacy))
+    if current_holder and has_reader(module) and actual == _canonical(INSTALLED):
+        display_sites(module, installed=True)
         version = 'current'
     else:
-        holders = [name for name in LEGACY_CONTRACTS if name in types]
-        if len(holders) != 1 or hashlib.sha256(actual.encode('ascii')).hexdigest() != LEGACY_CONTRACTS[holders[0]]:
+        supported = LEGACY_CONTRACTS if legacy else PRE_DEPOT_DISPLAY_CONTRACTS
+        holders = [name for name in supported if name in types]
+        if len(holders) != 1 or hashlib.sha256(actual.encode('ascii')).hexdigest() != supported[holders[0]]:
             raise RuntimeError('Bus timetable native/runtime contract changed')
-        version = '0.3.4'
+        version = '0.3.4' if legacy else 'previous-display'
     backup=_path_backup(module)
     if module.GetType('CIM2ArrivalMargin') is None:
         if backup is None or _canonical(_method_contract(backup))!=_canonical(PATH_BACKUP):
@@ -507,7 +535,8 @@ def inspect_version(module):
         if backup is not None:raise RuntimeError('Duplicate native/Arrival bus passenger filtering')
         # Fixed bus bodies and all restoration metadata were verified above.
         # Only now unwrap them for the independently strict Arrival verifier.
-    with _native_view_unchecked(module):_verify_peers(module)
+    with _native_view_unchecked(module, legacy=legacy):
+        _verify_peers(module, allow_previous_access=version != 'current')
     return version
 
 
@@ -535,18 +564,18 @@ def _restore_access(module):
 
 def _owned_runtime_roots(module):
     from bus_hook_signatures import OWNED
-    known = set(OWNED) | LEGACY_CONTRACTS.keys()
+    known = set(OWNED) | LEGACY_CONTRACTS.keys() | PRE_DEPOT_DISPLAY_CONTRACTS.keys()
     # Inspection has proved every CIM2.Bus root, including classes renamed
     # between verified releases. Remove a root and its nested types together.
     return [t for t in module.Types if str(t.FullName).startswith(PREFIX) or str(t.FullName) in known]
 
 
-def _remove(module):
-    targets=_targets(module)
+def _remove(module, legacy=False):
+    from depot_vehicle_display import has_reader, restore as restore_depot_display
+    if has_reader(module):restore_depot_display(module)
+    targets=_targets(module,legacy)
     for key,method in targets.items():
-        name=BACKUP+str(method.Name).replace('.','_')
-        saved=next(m for m in method.DeclaringType.Methods if str(m.Name)==name)
-        _clone_body(saved,method)
+        _clone_body(_target_backup(method),method)
     path_backup=_path_backup(module)
     if path_backup is not None:_clone_body(path_backup,_path_method(module))
     _restore_access(module)
@@ -561,9 +590,15 @@ def apply(module,enabled):
     if type(enabled) is not bool:raise ValueError('Bus timetable enabled must be boolean')
     version = inspect_version(module)
     if version == 'current' and enabled or version is None and not enabled:return False
-    if version is not None:_remove(module)
+    if version is not None:_remove(module,legacy=version=='0.3.4')
     if enabled:
         from bus_hook_signatures import NATIVE,PATH_NATIVE
+        from arrival_patch import refresh_routing_runtime, routing_runtime_version
+        # The released 0.3.5 DLL used the previous Access 4 helper. Upgrade it
+        # with the validated timetable hooks detached, then require the current
+        # routing and native hook contracts before installing the new timetable.
+        if module.GetType('CIM2ArrivalMargin') is not None and routing_runtime_version(module) == 'access-v4-cohort':
+            refresh_routing_runtime(module)
         _verify_peers(module)
         current={key:_method_contract(m) for key,m in _targets(module).items()}
         if _canonical(current)!=_canonical(NATIVE):raise RuntimeError('Unknown native bus dispatch hooks')
@@ -590,22 +625,30 @@ def native_view(module):
     if module in _NATIVE_VIEWS.get() or not any(str(t.FullName).startswith(PREFIX) for t in module.Types):
         yield
         return
-    if not inspect(module):
+    version=inspect_version(module)
+    if version is None:
         yield
         return
-    with _native_view_unchecked(module):yield
+    with _native_view_unchecked(module,legacy=version=='0.3.4'):yield
 
 
 @contextmanager
-def _native_view_unchecked(module):
+def _native_view_unchecked(module,legacy=False):
     """Internal only: the caller has already proved every fixed bus contract."""
+    from depot_vehicle_display import native_display
+    with native_display(module), _original_bus_body_view(module, legacy):
+        yield
+
+
+@contextmanager
+def _original_bus_body_view(module,legacy):
     token=_NATIVE_VIEWS.set(_NATIVE_VIEWS.get()|{module})
     bodies=[];removed_methods=[];removed_types=[];attributes=[]
     try:
-        methods=list(_targets(module).values())
+        methods=list(_targets(module,legacy).values())
         if _path_backup(module) is not None:methods.append(_path_method(module))
         for method in methods:
-            saved=next(m for m in method.DeclaringType.Methods if str(m.Name)==BACKUP+str(method.Name).replace('.','_'))
+            saved=_target_backup(method)
             bodies.append((method,method.Body));_clone_body(saved,method)
         for t in _types(module).values():
             for member in list(t.Fields)+list(t.Methods):attributes.append((member,member.Attributes))

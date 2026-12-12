@@ -71,7 +71,7 @@ def prepare_inspection(editor, *, recovery=False):
         from System.IO import MemoryStream
         output = MemoryStream()
         try:
-            with _native_view_unchecked(module):
+            with _native_view_unchecked(module, legacy=version == '0.3.4'):
                 assembly.Write(output)
             data = bytearray(output.ToArray())
         finally:

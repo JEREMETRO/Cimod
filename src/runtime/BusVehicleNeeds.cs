@@ -52,8 +52,9 @@ namespace CIM2.Bus
         public static string NameForDepot(string name,LineData line,DepotData depot)
         {
             Direction direction;
-            return BusDualDispatch.TryDirectionAtDepot(line,depot,out direction)
-                ? name+(direction==Direction.Down ? "下行" : "上行") : name;
+            if (!BusDualDispatch.TryDirectionAtDepot(line,depot,out direction)) return name;
+            return name + (direction == Direction.Down
+                ? TimetableText.Local("下行", " Outbound") : TimetableText.Local("上行", " Inbound"));
         }
 
         public static int RunningForDepot(LineData line,DepotData depot,int nativeCount)
@@ -77,7 +78,7 @@ namespace CIM2.Bus
         {
             Direction direction;
             return needed<0 && BusDualDispatch.TryDirectionAtDepot(line,depot,out direction)
-                ? "[A0A0A0]"+running.ToString()+" / 待估算[-]" : nativeCounts;
+                ? "[A0A0A0]" + running.ToString() + " / " + TimetableText.Local("待估算", "Pending estimate") + "[-]" : nativeCounts;
         }
 
         internal static bool Calculate(LineData line, LineData.Stop[] stops, int split,

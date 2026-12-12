@@ -309,6 +309,9 @@ def walk_contract(helper):
     return hashlib.sha256(json.dumps(rows,sort_keys=True).encode()).hexdigest()
 
 
+ACCESS_035_SHA256 = 'e0e7258c2834e2bc0bb1f39f1ff32824a2894637f21690ebf3cc408b8d5ce41d'
+
+
 def validate_walk_timing(module):
     from walk_timing_blob import HELPER_SHA256, MOVEMENT_SHA256
     from walk_timing_legacy_v2 import HELPER_SHA256 as LEGACY_SHA256
@@ -319,11 +322,11 @@ def validate_walk_timing(module):
     h=module.GetType('CIM2WalkTiming')
     helper_sha = walk_contract(h) if h is not None else None
     if (helper_sha not in (HELPER_SHA256, LEGACY_SHA256, ACCESS_V3_SHA256, ACCESS_V4_SHA256,
-                           ACCESS_128_SHA256, ACCESS_COHORT_SHA256)
+                           ACCESS_128_SHA256, ACCESS_COHORT_SHA256, ACCESS_035_SHA256)
             or movement_contract(module) != MOVEMENT_SHA256):
         raise RuntimeError('步行图运行时契约不匹配')
     character = module.GetType('CharacterData')
-    if helper_sha == HELPER_SHA256 or any(m.Name == _SEGMENT_INDEX_GETTER for m in character.Methods):
+    if helper_sha in (HELPER_SHA256, ACCESS_035_SHA256) or any(m.Name == _SEGMENT_INDEX_GETTER for m in character.Methods):
         _validate_walk_segment_index(character)
     step=next(m for m in module.GetType('GameState').Methods if m.Name=='SimulationStep')
     frame_payload(step)

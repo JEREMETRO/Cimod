@@ -135,11 +135,12 @@ def install_onboard_filter(method, helper):
     return call
 
 
-def verify_arrival_path_filters(module):
+def verify_arrival_path_filters(module, *, allow_previous_access=False):
     """An existing Arrival owner can replace the standalone path guards."""
     from arrival_patch import routing_runtime_version
     owner = module.GetType('CIM2ArrivalMargin')
-    if owner is None or routing_runtime_version(module) != 'current':
+    version = routing_runtime_version(module)
+    if owner is None or (version != 'current' and not (allow_previous_access and version == 'access-v4-cohort')):
         raise RuntimeError('Bus routing requires the verified current Arrival component')
     path = module.GetType('PathManager/PathFindAction')
     execute = next((m for m in path.Methods if str(m.FullName) == PATH_SIGNATURE), None)

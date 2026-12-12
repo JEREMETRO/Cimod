@@ -97,6 +97,41 @@ public static class AccessWalkContractHarness {
   Check((int)Call(walk,"AccessView",view)==2,"Moved building reused stale offsets");
   Call(walk,"EndOfflineAccessWalk",r);Call(walk,"EndOfflineWalkTiming",h);
  }
+ static void BuildingAnchorReuse(object state){
+  var handle=Call(walk,"BeginOfflineWalkTiming",state);
+  var line=New("LineData");Set(line,"m_gameState",state);
+  var stops=Array.CreateInstance(game.GetType("LineData+Stop"),3);
+  var itemType=game.GetType("PathManager+PathFindAction+SegmentItem");
+  var candidates=Array.CreateInstance(itemType,2);
+  for(int i=0;i<stops.Length;i++){
+   var stop=New("LineData+Stop");Set(stop,"m_stop",New("StopData"));stops.SetValue(stop,i);
+   if(i==candidates.Length)continue;
+   var leg=New("TransportPathSegment");Set(leg,"m_line",line);Set(leg,"m_stopIndex",i);
+   Set(stop,"m_segment",leg);stops.SetValue(stop,i);
+   var item=Activator.CreateInstance(itemType);Set(item,"m_segment",leg);candidates.SetValue(item,i);
+  }
+  Set(line,"m_stops",stops);
+  var probes=walk.GetNestedType("NativeLayerWalkDriver",F).GetField("FixtureBuildingProbes",F);
+  var home=Building(state);var destination=Building(state);
+  for(int i=1;i<=2;i++){
+   var action=Action();Set(action,"m_startSegments",candidates);Set(action,"m_endSegments",candidates);
+   var request=Call(walk,"BeginOfflineAccessWalk",handle,action,home,destination,0,1337UL);
+   Check((int)Call(walk,"StepOfflineAccessWalk",request,32,1000000)==1,"Missing anchors prevented completion");
+   Check((int)probes.GetValue(null)==2*i,"Repeated building probe in one request, or a probe shared across requests");
+   object[] view={handle,request,action,null,null};
+   Check((int)Call(walk,"AccessView",view)==1 && ((Array)view[3]).Length==0 &&
+    ((Array)view[4]).Length==2,"Missing anchors changed access eligibility");
+   foreach(object item in candidates){
+    var leg=Field(item,"m_segment").GetValue(item);
+    object[] start={request,true,leg,0,0,0L,null};object[] end={request,false,leg,0,0,0L,null};
+    Check((int)Call(walk,"GetAccessSegmentV4",start)==9 && (int)start[4]==1 &&
+     (int)Call(walk,"GetAccessSegmentV4",end)==1 && (int)end[3]==2 && (int)end[4]==1,
+     "Missing anchor status or reason changed");
+   }
+   Call(walk,"EndOfflineAccessWalk",request);
+  }
+  Call(walk,"EndOfflineWalkTiming",handle);
+ }
  static void GameWake(object state){
   var a=Action();var b=Building(state);Call(walk,"BindAccessEndpoints",a,b,b,0,1337UL);
   object h=null;for(int i=0;i<64 && h==null;i++){Call(walk,"Frame",state);h=Call(walk,"GameWalkHandle",state);}
@@ -537,6 +572,7 @@ public static class AccessWalkContractHarness {
    walk=(split?Assembly.LoadFrom(args[2]):game).GetType("CIM2WalkTiming",true);
    arrival=(split?Assembly.LoadFrom(args[3]):game).GetType("CIM2ArrivalMargin",true);
    var state=NewWorld();
+   if(args.Length==3 && args[2]=="--anchor-cache"){BuildingAnchorReuse(state);Console.WriteLine("Building anchors reused within each request");return 0;}
    if(args.Length==3 && args[2]=="--retained"){RetainedFrame(state);ActiveAccessCohort(state);AccessExpiryAndEpoch(state);ActiveBeforeExpiredWaiters(state,1);ActiveBeforeExpiredWaiters(state,128);LiveRefillWithBusyFrame(state);SynchronousAccessBudget(state);Console.WriteLine("Retained FIFO queue, admission, expiry and epoch lifecycle passed");return 0;}
    if(args.Length==3 && args[2]=="--access-phases"){AccessPhaseKeepsOwner(state);StageReadyAndFiniteFlow(state);ReadyAtDeadlineChecksPose(state,false,false);ReadyAtDeadlineChecksPose(state,true,false);ReadyAtDeadlineChecksPose(state,false,true);NativeLeaseProgress(state);FailedWalkPreparationWakesTransit(state);Console.WriteLine("Stage-aware access lifetime passed");return 0;}
    Timing(state,split);

@@ -13,6 +13,7 @@ namespace CIM2.Bus
         private const int FrameHeight = 98;
         private const int CellWidth = 360;
         private const int MinuteOffset = 58;
+        private const int WindowGap = 12;
         private readonly List<PreviewColumn> columns = new List<PreviewColumn>();
         private readonly List<GameObject> generated = new List<GameObject>();
         private TimetableDialog prefab, window;
@@ -21,6 +22,7 @@ namespace CIM2.Bus
         private int windowHeight;
         private Transform editorAnchor;
         private int windowWidth, columnWidth;
+        private int ownerWidth;
         private int tokenWidth;
         private bool closing;
         internal BusTimetableWindow Editor;
@@ -52,6 +54,7 @@ namespace CIM2.Bus
                 Transform cover = window.transform.Find("Cover");
                 if (cover != null) cover.gameObject.SetActive(false);
                 preview.editorAnchor = owner;
+                preview.ownerWidth = editorWidth;
                 preview.ShowSchedule(caption, down, up);
                 preview.PlaceBesideEditor(editorWidth, editorHeight);
                 return preview;
@@ -75,15 +78,21 @@ namespace CIM2.Bus
 
         internal static Vector2 PreviewPosition(Vector2 owner, Vector2 editor, Vector2 preview, Vector2 viewport)
         {
-            const int gap = 12;
-            float x = owner.x + (editor.x + preview.x) / 2 + gap;
-            float left = owner.x - (editor.x + preview.x) / 2 - gap;
-            float horizontal = Math.Max(0, (viewport.x - preview.x) / 2 - gap);
+            float x = owner.x + (editor.x + preview.x) / 2 + WindowGap;
+            float left = owner.x - (editor.x + preview.x) / 2 - WindowGap;
+            float horizontal = Math.Max(0, (viewport.x - preview.x) / 2 - WindowGap);
             if (x > horizontal && left >= -horizontal) x = left;
-            float vertical = Math.Max(0, (viewport.y - preview.y) / 2 - gap);
+            float vertical = Math.Max(0, (viewport.y - preview.y) / 2 - WindowGap);
             float y = owner.y + (editor.y - preview.y) / 2;
             return new Vector2(Math.Max(-horizontal, Math.Min(horizontal, x)),
                 Math.Max(-vertical, Math.Min(vertical, y)));
+        }
+
+        internal static int AvailablePreviewWidth(float screenWidth, float ownerX, int editorWidth, bool dual)
+        {
+            int beside = (int)(screenWidth / 2 + Math.Abs(ownerX) - editorWidth / 2f - 2 * WindowGap);
+            if (beside >= (dual ? 330 : 210)) return beside;
+            return Math.Min(Math.Max(300, (int)screenWidth - 2 * WindowGap), dual ? 490 : 350);
         }
 
         internal void ShowSchedule(string caption, Departure[] down, Departure[] up)
@@ -91,14 +100,8 @@ namespace CIM2.Bus
             bool dual = up != null;
             int capacity = dual ? 10 : 25;
             int token = HasSeconds(down) || (dual && HasSeconds(up)) ? 44 : 28;
-            Vector2 viewport = NativeTimetableControls.LogicalViewport(transform);
-            int available = Math.Max(300, (int)viewport.x - 24);
-            if (editorAnchor != null)
-            {
-                int nearby = (int)(viewport.x / 2 + Math.Abs(editorAnchor.localPosition.x) - 395 - 24);
-                if (nearby >= (dual ? 330 : 210)) available = nearby;
-                else available = Math.Min(available, dual ? 490 : 350);
-            }
+            Vector2 viewport = NativeTimetableControls.LogicalViewport(editorAnchor);
+            int available = AvailablePreviewWidth(viewport.x, editorAnchor.localPosition.x, ownerWidth, dual);
             int frameMargin = dual ? 30 : 20;
             int width = Math.Min(76 + capacity * token, (available - frameMargin) / (dual ? 2 : 1));
             capacity = Math.Max(1, Math.Min(capacity, (width - 76) / token));
@@ -131,14 +134,14 @@ namespace CIM2.Bus
             NativeTimetableControls.Frame(window, windowWidth, windowHeight, caption, "OnBusPreviewClose", false);
             var nativeChildren = new List<GameObject>();
             foreach (Transform child in transform) nativeChildren.Add(child.gameObject);
-            if (!dual) BuildColumn(prefab, window, downRows, down.Length, 0, width, capacity, "总班次");
+            if (!dual) BuildColumn(prefab, window, downRows, down.Length, 0, width, capacity, TimetableText.Local("总班次", "Total"));
             else
             {
                 float center = (width + 10) / 2f;
-                BuildColumn(prefab, window, downRows, down.Length, -center, width, capacity, "下行　总班次");
-                BuildColumn(prefab, window, upRows, up.Length, center, width, capacity, "上行　总班次");
+                BuildColumn(prefab, window, downRows, down.Length, -center, width, capacity, TimetableText.Local("下行　总班次", "Outbound"));
+                BuildColumn(prefab, window, upRows, up.Length, center, width, capacity, TimetableText.Local("上行　总班次", "Inbound"));
             }
-            NativeTimetableControls.Push(prefab, transform, windowWidth / 2 - 80, -windowHeight / 2 + 23, 130, "关闭", gameObject, "OnBusPreviewClose", null);
+            NativeTimetableControls.Push(prefab, transform, windowWidth / 2 - 80, -windowHeight / 2 + 23, 130, TimetableText.Local("关闭", "Close"), gameObject, "OnBusPreviewClose", null);
             foreach (Transform child in transform)
                 if (!nativeChildren.Contains(child.gameObject)) generated.Add(child.gameObject);
             NativeTimetableControls.PrioritizeDialogHits(window.transform);
@@ -171,7 +174,7 @@ namespace CIM2.Bus
         private void UpdateColumn(PreviewColumn column, string[][] rows, int departures)
         {
             column.Count.gameObject.SetActive(true);
-            column.Count.text = column.Caption + "　" + departures + " 班";
+            column.Count.text = column.Caption + TimetableText.Local("　", " ") + TimetableText.Trips(departures);
             column.Text = rows;
             column.First = -1;
             NativeTimetableControls.ResizeScrollContent(column.Scroll, visibleRows * RowHeight,
@@ -188,7 +191,7 @@ namespace CIM2.Bus
 
         internal static string BuildTitle(string lineName, string dayGroup)
         {
-            return "时刻表预览：" + lineName + " " + dayGroup;
+            return TimetableText.Local("时刻表预览：", "Timetable Preview: ") + lineName + " " + dayGroup;
         }
 
         private void BuildColumn(TimetableDialog prefab, TimetableDialog window, string[][] rows,
@@ -197,7 +200,7 @@ namespace CIM2.Bus
             var column = new PreviewColumn();
             column.Caption = caption;
             column.Count = NativeTimetableControls.Label(prefab.m_titleLabel, transform, x - width / 2, windowHeight / 2 - 36,
-                caption + "　" + departures + " 班");
+                caption + TimetableText.Local("　", " ") + TimetableText.Trips(departures));
             column.Text = rows;
             column.Minutes = new UILabel[visibleRows][];
             GameObject[] cells = NativeTimetableControls.PreviewRows(prefab, window, x - 7, -4, width - 14, RowHeight, visibleRows);
@@ -323,7 +326,7 @@ namespace CIM2.Bus
                     usedColumns = 0;
                     hourLabel = String.Empty;
                 }
-                if (changed) hourLabel = (hour >= 24 ? "次日" : String.Empty) + clock.ToString("HH", CultureInfo.InvariantCulture);
+                if (changed) hourLabel = (hour >= 24 ? TimetableText.Local("次日", "Next ") : String.Empty) + clock.ToString("HH", CultureInfo.InvariantCulture);
                 if (minutes.Length > 0) minutes.Append("  ");
                 minutes.Append(token);
                 usedColumns++;
@@ -446,11 +449,30 @@ namespace CIM2.Bus
 
         internal static Vector2 LogicalViewport(Transform transform)
         {
+            // Floating windows may sit outside the UIRoot hierarchy. Measure the
+            // actual camera scale in the parent's units used for window placement.
+            if (transform.parent != null)
+            {
+                Camera camera = NGUITools.FindCameraForLayer(transform.gameObject.layer);
+                if (camera != null)
+                {
+                    Transform parent = transform.parent;
+                    Vector3 local = transform.localPosition;
+                    Vector3 origin = camera.WorldToScreenPoint(parent.TransformPoint(local));
+                    Vector3 right = camera.WorldToScreenPoint(parent.TransformPoint(local + Vector3.right * 100));
+                    Vector3 up = camera.WorldToScreenPoint(parent.TransformPoint(local + Vector3.up * 100));
+                    float width = Mathf.Abs(right.x - origin.x);
+                    float height = Mathf.Abs(up.y - origin.y);
+                    if (width > 0.01f && height > 0.01f)
+                        return new Vector2(camera.pixelWidth * 100 / width, camera.pixelHeight * 100 / height);
+                }
+            }
             for (Transform parent = transform; parent != null; parent = parent.parent)
             {
                 var root = (UIRoot)parent.GetComponent(typeof(UIRoot));
                 if (root == null) continue;
-                int height = root.automatic ? Screen.height : root.manualHeight;
+                // UIRoot.Update also stores the applied height in automatic mode.
+                int height = root.manualHeight > 0 ? root.manualHeight : Screen.height;
                 return new Vector2(height * Screen.width / (float)Math.Max(1, Screen.height), height);
             }
             return new Vector2(Screen.width, Screen.height);
@@ -549,7 +571,7 @@ namespace CIM2.Bus
             Bind(button, receiver, message, parameter);
             var tooltip = (Tooltip)clone.GetComponent(typeof(Tooltip));
             if (tooltip == null) tooltip = (Tooltip)clone.AddComponent(typeof(Tooltip));
-            tooltip.m_tooltipText = new[] { "添加时段", "删除时段", "上移时段", "下移时段" }[(int)parameter % 4];
+            tooltip.m_tooltipText = new[] { TimetableText.Local("添加时段", "Add period"), TimetableText.Local("删除时段", "Delete period"), TimetableText.Local("上移时段", "Move period up"), TimetableText.Local("下移时段", "Move period down") }[(int)parameter % 4];
             return button;
         }
 

@@ -5,9 +5,13 @@ root=Path(__file__).resolve().parents[1]
 clr.AddReference(str(root/'data/Mono.Cecil/lib/net40/Mono.Cecil.dll'))
 from Mono.Cecil import AssemblyDefinition
 import stage_transit_patch as stage
+from walk_timing_patch import install_walk_timing
 def read():return AssemblyDefinition.ReadAssembly(str(root/'data/test_Assembly-CSharp.dll'))
 a=read()
 try:
+    # Stage shares this helper with Arrival. Removing Stage must preserve the
+    # existing walking hooks and restore the methods owned by Stage itself.
+    install_walk_timing(a.MainModule)
     references={str(reference.FullName) for reference in a.MainModule.AssemblyReferences}
     before={str(m.FullName):stage.fingerprint(m) for t in stage.walk(a.MainModule.Types) for m in t.Methods if m.HasBody}
     assert not stage.inspect_stage_transit(a.MainModule)
