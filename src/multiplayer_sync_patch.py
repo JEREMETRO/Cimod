@@ -167,17 +167,6 @@ def _items(method,native=False):
     items=list(method.Body.Instructions)
     if not native:return items
     remove={i for block in _blocks(method) for i in block}
-    if str(method.DeclaringType.FullName)=='GameState' and str(method.Name)=='SimulationStep':
-        from walk_timing_patch import frame_payload
-        remove.update(frame_payload(method))
-        recovery=[i for i in items if str(i.Operand)=='System.Void CIM2VehicleRecovery::Tick(GameState)']
-        if recovery:
-            from simulation_optimization import _validated_state
-            proof=_validated_state(method.Module)
-            if (len(recovery)!=1 or proof is None or str(method.FullName) not in proof[0]['methods']
-                    or str(recovery[0].OpCode)!='call' or str(recovery[0].Previous.OpCode)!='ldarg.0'):
-                raise RuntimeError('Unverified simulation vehicle-recovery frame hook')
-            remove.update((recovery[0].Previous,recovery[0]))
     if str(method.DeclaringType.FullName)=='GameState' and str(method.Name)=='OnDestroy':
         remove.update(i for block in _stage_teardown(method) for i in block)
     if str(method.DeclaringType.FullName)=='GameState' and str(method.Name)=='OnShutdownThreads':
@@ -336,13 +325,8 @@ def inspect(module):
     state=next(t for t in module.Types if str(t.FullName)=='GameState')
     rpcs=[m for m in state.Methods if str(m.Name)==RPC]
     allowed={str(m.FullName) for m in targets.values()}
-    backups={}
     from managed_inspection import candidate_methods
     candidates=set(candidate_methods(module,HELPER,BEGIN,END))
-    if any(m.Name.startswith('CIM2_SimOriginal_') for m in candidates):
-        from simulation_optimization import _validated_state
-        proof=_validated_state(module)
-        if proof is not None:backups={saved:proof[2][source] for source,saved in proof[0]['backups'] if source in allowed}
     for t in walk(module.Types):
         own=str(t.FullName)==HELPER or str(t.FullName).startswith(HELPER+'/')
         if own:continue
@@ -351,15 +335,7 @@ def inspect(module):
             if not m.HasBody:continue
             blocks=_blocks(m)
             refs=[i for i in m.Body.Instructions if str(getattr(getattr(i.Operand,'DeclaringType',None),'FullName','')).startswith(HELPER)]
-            if (blocks or refs) and str(m.FullName) in backups:
-                original=backups[str(m.FullName)]
-                claimed={i for b in blocks for i in b}
-                if helper is None or any(i not in claimed for i in refs):raise RuntimeError('Unverified multiplayer simulation backup call')
-                def layout(block):
-                    return [(str(i.OpCode).removesuffix('.s'),str(i.Operand) if not hasattr(i.Operand,'OpCode') else 'target') for i in block]
-                if [layout(b) for b in blocks]!=[layout(b) for b in _blocks(original)]:raise RuntimeError('Multiplayer simulation backup has different hooks')
-                continue
-            if (blocks or refs) and (helper is None or (str(m.FullName) not in allowed and m not in rpcs)):raise RuntimeError('Unexpected multiplayer hook/caller '+str(m.FullName))
+            if (blocks or refs) and (helper is None or (str(m.FullName) not in allowed and m not in rpcs)):raise RuntimeError('Unexpected multiplayer hook/caller')
     if helper is None:
         if rpcs or any(str(t.FullName).startswith(HELPER) for t in module.GetTypeReferences()):raise RuntimeError('Residual multiplayer metadata')
         return {'enabled':False,'version':VERSION}

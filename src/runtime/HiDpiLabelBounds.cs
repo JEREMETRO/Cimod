@@ -14,7 +14,7 @@ public static partial class CIM2HiDpiV1
         internal bool encoding,supportEncoding,multiline,password,showLast,truncate,empty;
         internal Vector2 measured;
     }
-    internal static Hashtable HiDpiNativeLabelBounds=new Hashtable(FontLabelIdentityComparer.Instance);
+    internal static Hashtable HiDpiNativeLabelBounds=new Hashtable();
     private static readonly FieldInfo HiDpiNativeLabelWidth=typeof(UILabel).GetField("mMaxLineWidth",BindingFlags.Instance|BindingFlags.NonPublic);
     private static readonly FieldInfo HiDpiNativeLabelTruncate=typeof(UILabel).GetField("mTruncateLines",BindingFlags.Instance|BindingFlags.NonPublic);
 
@@ -69,11 +69,7 @@ public static partial class CIM2HiDpiV1
     internal static void FontForgetNativeLabel(UILabel label)
     {
         FontLineTitleForget(label);
-        if(!System.Object.ReferenceEquals(label,null))
-        {
-            FontDrawForget(label);
-            HiDpiNativeLabelBounds.Remove(label);
-        }
+        if(!System.Object.ReferenceEquals(label,null))HiDpiNativeLabelBounds.Remove(label);
     }
 
     internal static Vector2 FontNativeLabelRelativeSize(UIFont source,UILabel label,bool encoding)

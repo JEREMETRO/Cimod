@@ -4,7 +4,7 @@ public class OwnerBase {}
 public class CompanyData:OwnerBase { public int m_overcrowding; }
 public interface IDataContainer {}
 public class ObjectData:IDataContainer { public GameState m_gameState; public OwnerBase m_owner; public uint m_objectID; }
-public class GameState { public object FixtureWalkHandle; public TransportManager m_transportManager; public DateTime m_simulationTime; public int m_frameTimeSpan,m_citizenSpeed; }
+public class GameState { public TransportManager m_transportManager; public DateTime m_simulationTime; public int m_frameTimeSpan,m_citizenSpeed; }
 public class TransportManager { public LineData m_firstLine; }
 public interface IStopData { bool CanStopHere(); int GetQuality(); }
 public struct FixedVector3D {public int x,y,z;}
@@ -63,27 +63,4 @@ public class CitizenData {
   if(m_currentStop!=null)m_currentStop.m_passengerCount--;
   m_currentStop=stop;if(stop!=null)stop.m_passengerCount++;
  }
-}
-
-public static class CIM2WalkTiming {
- sealed class FixtureWalk {
-  public GameState State;
-  public System.Collections.Hashtable Index=new System.Collections.Hashtable();
-  public System.Collections.ArrayList Nodes=new System.Collections.ArrayList();
- }
- public static object GameWalkHandle(GameState state){if(state==null)return null;return state.FixtureWalkHandle??(state.FixtureWalkHandle=new FixtureWalk{State=state});}
- public static int InspectStatus(object handle,GameState state){var fixture=handle as FixtureWalk;return fixture!=null && fixture.State==state?1:2;}
- public static int Row(object handle,PathManager.Segment node){
-  var fixture=(FixtureWalk)handle;
-  object index=fixture.Index[node];if(index!=null)return (int)index;
-  int row=fixture.Nodes.Add(node);fixture.Index.Add(node,row);return row;
- }
- public static uint To(object handle,int row,int slot){return ((PathManager.Segment)((FixtureWalk)handle).Nodes[row]).GetConnectionLengthTo(slot);}
- public static int TryGetPlatformWalk(object handle,IStopData stop,GameState state,out long length){length=0;return handle!=null && stop!=null?1:0;}
- public static int TryGetDirectedTransferWalk(object handle,TransportPathSegment from,TransportPathSegment to,out long fixedLength){
-  fixedLength=0;if(handle==null)return 0;
-  if(to.m_connectedFrom!=null)for(int i=0;i<to.m_connectedFrom.Length;i++)if(to.m_connectedFrom[i]==from){fixedLength=to.GetConnectionLengthFrom(i)/2;return 1;}
-  return 4;
- }
- public static uint From(object handle,int row,int slot){return ((PathManager.Segment)((FixtureWalk)handle).Nodes[row]).GetConnectionLengthFrom(slot);}
 }

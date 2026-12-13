@@ -21,12 +21,6 @@ PACING_PREVIEW_VERSION = 19
 NATURAL_PREVIEW_VERSION = 20
 NATURAL_BOUNDS_PREVIEW_VERSION = 21
 RELEASE_027_VERSION = 22
-RELEASE_028_QUICK_VERSION = 23
-RELEASE_029_VERSION = 24
-PRE_ALLOCATION_PREVIEW_VERSION = 25
-PRE_EXACT_TIME_PREVIEW_VERSION = 26
-PRE_STOP_FORMAT_VERSION = 27
-PRE_NO_REDIRTY_VERSION = 28
 SPECS = {
     ('UIRoot','Update'): ('Height',),
     ('UIOrthoCamera','Update'): ('Height',),
@@ -40,16 +34,10 @@ SPECS = {
     ('SelectionPanel','CreateInstance'): ('Width','Height'),
     ('ViewBar','OpenGraphPanel'): ('Width','Height'),
     ('UIPanel','UpdateTransformMatrix'): ('Width','Height','CameraWidth','CameraHeight'),
-    ('UIPanel','GetChangeFlag'): (),
-    ('Locale','FormatTimeHourMin'): (),
-    ('Locale','FormatPercentage'): (),
-    ('InfoTool','FormatObjectInfo'): (),
     ('UIPanel','UpdateDrawcalls'): ('Width','Height','@EndFontOrderDraws'),
     ('UIPanel','LateUpdate'): ('@FontPreparePanel','@FontOrderPanel'),
     ('UIPanel','AddWidget'): ('@FontPanelSourcesChanged',),
     ('UIPanel','RemoveWidget'): ('@FontPanelSourcesChanged',),
-    ('UIGeometry','ApplyTransform'): ('@GeometryApplyVertices',),
-    ('UIDrawCall','Set'): ('GeometryBoundsAlreadyUpdated',),
     ('UILabel','set_font'): ('@FontLabelSourcesChanged',),
     ('UIWidget','CreatePanel'): ('@FontInitialMaterial',),
     ('UIFont','Print'): ('@FontPrint',),
@@ -59,7 +47,6 @@ SPECS = {
     ('UIInput','UpdateLabel'): ('~LayoutInputWrap',),
     ('UITextList','Add'): ('~LayoutTextListWrap',),
     ('UICamera','Update'): ('@FontTick','^FocusCallbacks'),
-    ('UICamera','FindCameraForLayer'): (),
     ('UIWidget','get_mainTexture'): ('@EndHudOriginalTexture',),
     ('UIAtlas','get_texture'): ('@EndHudOriginalAtlasTexture',),
     ('UIWidget','WriteToBuffers'): ('@HudRemapBuffers',),
@@ -76,14 +63,6 @@ SPECS = {
 FOCUS_METHODS={('UICamera','OnApplicationFocus'),('UICamera','OnApplicationPause')}
 PANEL_SOURCE_METHODS={('UIPanel','AddWidget'),('UIPanel','RemoveWidget'),('UILabel','set_font'),('UIWidget','CreatePanel')}
 DISPLAY_SOURCE_METHODS={('SettingsManager','Awake')}
-GEOMETRY_METHODS={('UIGeometry','ApplyTransform'),('UIDrawCall','Set')}
-CAMERA_REGISTRY_METHODS={('UICamera','FindCameraForLayer')}
-NODE_DISPOSAL_METHODS={('UIPanel','GetChangeFlag')}
-LOCALE_FORMAT_METHODS={('Locale','FormatTimeHourMin'),('Locale','FormatPercentage')}
-STOP_FORMAT_METHODS={('InfoTool','FormatObjectInfo')}
-ALLOCATION_OPTIMIZATION_METHODS=NODE_DISPOSAL_METHODS|LOCALE_FORMAT_METHODS
-PRE_STOP_OPTIMIZATION_METHODS=GEOMETRY_METHODS|CAMERA_REGISTRY_METHODS|ALLOCATION_OPTIMIZATION_METHODS
-OPTIMIZATION_METHODS=PRE_STOP_OPTIMIZATION_METHODS|STOP_FORMAT_METHODS
 ORIGINAL = {
     'Width': 'System.Int32 UnityEngine.Screen::get_width()',
     'Height': 'System.Int32 UnityEngine.Screen::get_height()',
@@ -93,7 +72,6 @@ ORIGINAL = {
     'FontTextEffect': 'UILabel/Effect UILabel::get_effectStyle()',
     'DisplayFullscreen': 'System.Boolean UnityEngine.Screen::get_fullScreen()',
     'DisplaySetResolution': 'System.Void UnityEngine.Screen::SetResolution(System.Int32,System.Int32,System.Boolean,System.Int32)',
-    'GeometryBoundsAlreadyUpdated': 'System.Void UnityEngine.Mesh::RecalculateBounds()',
 }
 
 
@@ -143,81 +121,21 @@ def _method_snapshot(m):
             bool(m.HasCustomAttributes),bool(m.HasGenericParameters))
 
 
-def _mesh_set_snapshot(method):
-    from ui_mesh_patch import HELPER as UI_HELPER,install_ui_mesh_capacity,remove_ui_mesh_capacity,_hidpi_bounds_call
-    if not any(str(m.Name)==UI_HELPER for m in method.DeclaringType.Methods):
-        return _method_snapshot(method)
-    # Validate the independent capacity repair before projecting it out. This
-    # internal check omits only the outer HiDPI guard, avoiding recursive reads.
-    if not install_ui_mesh_capacity(method.Module,_inspect_only=True,_skip_hidpi_guard=True):
-        raise RuntimeError('Unknown UI mesh capacity repair')
-    from System.IO import MemoryStream
-    from Mono.Cecil import AssemblyDefinition
-    from Mono.Cecil.Cil import OpCodes as O
-    stream=MemoryStream();copy=None
-    try:
-        method.Module.Assembly.Write(stream);stream.Position=0
-        copy=AssemblyDefinition.ReadAssembly(stream)
-        target=next(m for m in copy.MainModule.GetType('UIDrawCall').Methods if str(m.Name)=='Set')
-        hook=_hidpi_bounds_call(target)
-        if hook is not None:
-            saved=hook.Operand
-            helper=copy.MainModule.GetType(HELPER)
-            native=[] if helper is None else [m for m in helper.Methods if str(m.Name)=='GeometryNativeBounds']
-            references=[] if len(native)!=1 else [i.Operand for i in native[0].Body.Instructions if str(i.Operand)==ORIGINAL['GeometryBoundsAlreadyUpdated']]
-            if len(references)!=1:raise RuntimeError('Missing HiDPI native bounds reference')
-            reference=references[0]
-            hook.OpCode=O.Callvirt;hook.Operand=reference
-        remove_ui_mesh_capacity(copy.MainModule)
-        if hook is not None:hook.OpCode=O.Call;hook.Operand=saved
-        return _method_snapshot(target)
-    finally:
-        if copy is not None:copy.Dispose()
-        stream.Dispose()
-
-
 def _snapshot(module):
-    from autosave_patch import _prime, type_shape, type_header, walk, _type_ref, _operand_ref
-    from depot_vehicle_display import native_display
+    from autosave_patch import _prime, type_shape, type_header, walk
     _prime(module)
     targets = _targets(module)
     helpers=list(walk([t for t in module.Types if str(t.Name).startswith(HELPER)]))
-    with native_display(module):
-        methods = {str(m.FullName): _mesh_set_snapshot(m) if str(m.DeclaringType.Name)=='UIDrawCall' else _method_snapshot(m)
-                   for m in targets.values()}
-    result = {
-        'methods': methods,
+    return {
+        'methods': {str(m.FullName): _method_snapshot(m) for m in targets.values()},
         'types': {str(m.DeclaringType.FullName): type_header(m.DeclaringType) for m in targets.values()},
         'helper_types': {str(t.FullName): type_shape(t) for t in helpers},
         'helper_methods': {str(m.FullName): _method_snapshot(m) for t in helpers for m in t.Methods},
     }
-    identity = [t for t in helpers if str(t.FullName)==HELPER+'/FontLabelIdentityComparer']
-    if identity:
-        # Preserve immutable snapshots of older helpers, while validating the
-        # executable interface targets introduced by the label reference cache.
-        result['label_identity_contract'] = [
-            (str(t.FullName), tuple(_type_ref(i.InterfaceType) for i in t.Interfaces),
-             {str(m.FullName): tuple(_operand_ref(o) for o in m.Overrides)
-              for m in t.Methods if m.HasOverrides}) for t in identity
-        ]
-    return result
 
 
 def _canonical(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=True)
-
-
-def _project_native_optimizations(value, targets, keys, native):
-    remaining_types={key[0] for key in SPECS if key not in keys}
-    projected=dict(value, methods=dict(value['methods']), types=dict(value['types']))
-    for key in keys:
-        full=str(targets[key].FullName)
-        if (value['methods'].get(full)!=native['methods'].get(full)
-                or value['types'].get(key[0])!=native['types'].get(key[0])):
-            return None
-        projected['methods'].pop(full)
-        if key[0] not in remaining_types:projected['types'].pop(key[0],None)
-    return projected
 
 
 def _legacy_version(module, actual=None):
@@ -226,33 +144,7 @@ def _legacy_version(module, actual=None):
     from hidpi_legacy_v1 import (SOURCE_SANS_OPTIONS_SHA256, IBM_PLEX_OPTIONS_SHA256,
                                  IBM_PLEX_BASELINE_SHA256, IBM_PLEX_MIXED_LINES_SHA256)
     value = _snapshot(module) if actual is None else actual
-    from hidpi_legacy_allocation_preview_v1 import (SHA256 as PRE_ALLOCATION_PREVIEW_SHA256,
-                                                     PRE_EXACT_TIME_SHA256, PRE_STOP_FORMAT_SHA256,
-                                                     PRE_NO_REDIRTY_SHA256)
-    if hashlib.sha256(_canonical(value).encode('ascii')).hexdigest()==PRE_NO_REDIRTY_SHA256:
-        return PRE_NO_REDIRTY_VERSION
-    targets=_targets(module)
-    value=_project_native_optimizations(value,targets,STOP_FORMAT_METHODS,NATIVE)
-    if value is None:return 0
-    if hashlib.sha256(_canonical(value).encode('ascii')).hexdigest()==PRE_STOP_FORMAT_SHA256:
-        return PRE_STOP_FORMAT_VERSION
-    if hashlib.sha256(_canonical(value).encode('ascii')).hexdigest()==PRE_EXACT_TIME_SHA256:
-        return PRE_EXACT_TIME_PREVIEW_VERSION
-    allocation_legacy=_project_native_optimizations(value,targets,ALLOCATION_OPTIMIZATION_METHODS,NATIVE)
-    if allocation_legacy is None:return 0
-    if hashlib.sha256(_canonical(allocation_legacy).encode('ascii')).hexdigest()==PRE_ALLOCATION_PREVIEW_SHA256:
-        return PRE_ALLOCATION_PREVIEW_VERSION
-    # Older releases also left the geometry and camera disposal targets native.
-    value=_project_native_optimizations(value,targets,PRE_STOP_OPTIMIZATION_METHODS,NATIVE)
-    if value is None:return 0
-    legacy_types={key[0] for key in SPECS if key not in OPTIMIZATION_METHODS}
     actual = _canonical(value)
-    from hidpi_legacy_v029 import SHA256 as RELEASE_029_SHA256
-    if hashlib.sha256(actual.encode('ascii')).hexdigest()==RELEASE_029_SHA256:
-        return RELEASE_029_VERSION
-    from hidpi_legacy_v028_quick import SHA256 as RELEASE_028_QUICK_SHA256
-    if hashlib.sha256(actual.encode('ascii')).hexdigest()==RELEASE_028_QUICK_SHA256:
-        return RELEASE_028_QUICK_VERSION
     from hidpi_legacy_v027 import SHA256 as RELEASE_027_SHA256
     if hashlib.sha256(actual.encode('ascii')).hexdigest()==RELEASE_027_SHA256:
         return RELEASE_027_VERSION
@@ -320,9 +212,6 @@ def _legacy_version(module, actual=None):
             if full not in expected['methods']:expected['methods'][full]=shape
         for full,shape in NATIVE['types'].items():
             if full not in expected['types']:expected['types'][full]=shape
-        for key in OPTIMIZATION_METHODS:
-            expected['methods'].pop(str(targets[key].FullName),None)
-            if key[0] not in legacy_types:expected['types'].pop(key[0],None)
         if actual==_canonical(expected):return version
     return 0
 
@@ -368,7 +257,7 @@ def read_component_info(module):
     if _canonical(actual) != _canonical(expected) and not version:
         raise RuntimeError('Unknown HiDPI native/helper IL or metadata')
     font_hashes = {}
-    if enabled and version in (0, IBM_PLEX_OPTIONS_VERSION, IBM_PLEX_BASELINE_VERSION, IBM_PLEX_MIXED_LINES_VERSION, RELEASE_025_VERSION, REFRESH_PREVIEW_VERSION, WINDOW_FLASH_PREVIEW_VERSION, SETTINGS_PREVIEW_VERSION, RELEASE_026_VERSION, RELEASE_027_VERSION, RELEASE_028_QUICK_VERSION, RELEASE_029_VERSION, WINDOW_TEXT_PREVIEW_VERSION, SURFACE_LOAD_PREVIEW_VERSION, PACING_PREVIEW_VERSION, NATURAL_PREVIEW_VERSION,NATURAL_BOUNDS_PREVIEW_VERSION,PRE_ALLOCATION_PREVIEW_VERSION,PRE_EXACT_TIME_PREVIEW_VERSION,PRE_STOP_FORMAT_VERSION,PRE_NO_REDIRTY_VERSION):
+    if enabled and version in (0, IBM_PLEX_OPTIONS_VERSION, IBM_PLEX_BASELINE_VERSION, IBM_PLEX_MIXED_LINES_VERSION, RELEASE_025_VERSION, REFRESH_PREVIEW_VERSION, WINDOW_FLASH_PREVIEW_VERSION, SETTINGS_PREVIEW_VERSION, RELEASE_026_VERSION, RELEASE_027_VERSION, WINDOW_TEXT_PREVIEW_VERSION, SURFACE_LOAD_PREVIEW_VERSION, PACING_PREVIEW_VERSION, NATURAL_PREVIEW_VERSION,NATURAL_BOUNDS_PREVIEW_VERSION):
         from hidpi_runtime_blob import FONT_SHA256
         font_hashes = FONT_SHA256
     elif version == SOURCE_SANS_OPTIONS_VERSION:
@@ -396,124 +285,6 @@ def read_component_info(module):
     return {'enabled': enabled, 'requires_upgrade': bool(version)}
 
 
-def _enumerator_dispose(method, enabled, signature, local_index, enumerator):
-    from Mono.Cecil.Cil import OpCodes as O
-    if str(method.FullName)!=signature:
-        raise RuntimeError('Unknown UI enumerator method')
-    body=method.Body
-    if body.Variables.Count!=5 or body.ExceptionHandlers.Count!=1:
-        raise RuntimeError('Unknown UI enumerator locals or handlers')
-    handler=body.ExceptionHandlers[0]
-    load=handler.HandlerStart
-    prefix=load.Next
-    call=prefix.Next
-    local=body.Variables[local_index]
-    if (str(handler.HandlerType)!='Finally' or str(local.VariableType)!=enumerator
-            or str(prefix.Operand)!=enumerator or call.OpCode!=O.Callvirt
-            or str(call.Operand)!='System.Void System.IDisposable::Dispose()'
-            or call.Next.OpCode!=O.Endfinally):
-        raise RuntimeError('Unknown UI enumerator disposal')
-    native_load=O.Ldloc_2 if local_index==2 else O.Ldloc_S
-    native_operand=None if local_index==2 else local
-    native=load.OpCode==native_load and load.Operand==native_operand and prefix.OpCode==O.Box
-    unboxed=load.OpCode==O.Ldloca_S and load.Operand==local and prefix.OpCode==O.Constrained
-    if not (native or unboxed):raise RuntimeError('Unknown UI enumerator disposal instructions')
-    load.OpCode=O.Ldloca_S if enabled else native_load
-    load.Operand=local if enabled else native_operand
-    prefix.OpCode=O.Constrained if enabled else O.Box
-
-
-def _camera_registry_dispose(method, enabled):
-    _enumerator_dispose(method,enabled,'UICamera UICamera::FindCameraForLayer(System.Int32)',2,
-                        'System.Collections.Generic.List`1/Enumerator<UICamera>')
-
-
-def _node_dispose(method, enabled):
-    _enumerator_dispose(method,enabled,'System.Int32 UIPanel::GetChangeFlag(UINode)',4,
-                        'System.Collections.Generic.List`1/Enumerator<UINode>')
-
-
-def _locale_formats(method, bridges, enabled):
-    from Mono.Cecil.Cil import Instruction as I, OpCodes as O, VariableDefinition
-    name=str(method.Name)
-    if str(method.FullName)!=f'System.String Locale::{name}(System.Int32)' or ('Locale',name) not in LOCALE_FORMAT_METHODS:
-        raise RuntimeError('Unknown locale format method')
-    body=method.Body
-    if body.Variables.Count!=(2 if enabled else 3) or body.ExceptionHandlers.Count!=1:
-        raise RuntimeError('Unknown locale format locals or handlers')
-    handler=body.ExceptionHandlers[0]
-    if str(handler.HandlerType)!='Finally':
-        raise RuntimeError('Missing locale culture restoration')
-    culture=body.Variables[0].VariableType
-    if str(culture)!='System.Globalization.CultureInfo':
-        raise RuntimeError('Unknown locale culture local')
-    setter='System.Void System.Threading.Thread::set_CurrentCulture(System.Globalization.CultureInfo)'
-    one=name=='FormatPercentage'
-    format_call='System.String System.String::Format(System.String,System.Object'+('' if one else ',System.Object')+')'
-    specs=(('LocaleSelectCulture',setter,O.Ldloca_S,O.Callvirt),
-           ('LocaleFormatOne' if one else 'LocaleFormatTwo',format_call,O.Ldloc_S,O.Call),
-           ('LocaleRestoreCulture',setter,O.Ldloc_S,O.Callvirt))
-    items=list(body.Instructions)
-    proc=body.GetILProcessor()
-    if enabled:
-        select, restore=[i for i in items if i.OpCode==O.Callvirt and str(i.Operand)==setter]
-        formatter,=[i for i in items if i.OpCode==O.Call and str(i.Operand)==format_call]
-        if (select.Previous.OpCode!=O.Ldfld or str(select.Previous.Operand)!=
-                'System.Globalization.CultureInfo Locale::m_currentCultureInfo'
-                or restore.Next.OpCode!=O.Endfinally):
-            raise RuntimeError('Unknown locale culture switch')
-        local=VariableDefinition(culture)
-        body.Variables.Add(local)
-        for point,(bridge,_,load,_) in zip((select,formatter,restore),specs):
-            point.OpCode=load
-            point.Operand=local
-            proc.InsertAfter(point,I.Create(O.Call,bridges[bridge]))
-        body.MaxStackSize=max(4,body.MaxStackSize)
-        return
-    local=body.Variables[2]
-    if str(local.VariableType)!=str(culture):
-        raise RuntimeError('Unknown locale provider local')
-    for bridge,original,load,call in specs:
-        definition=bridges[bridge]
-        hook,=[i for i in items if i.OpCode==O.Call and str(i.Operand)==str(definition.FullName)]
-        point=hook.Previous
-        if point.OpCode!=load or point.Operand!=local:
-            raise RuntimeError('Unexpected locale provider call')
-        native,=[i.Operand for i in definition.Body.Instructions if str(i.Operand)==original]
-        point.OpCode=call
-        point.Operand=method.Module.ImportReference(native)
-        proc.Remove(hook)
-    body.Variables.RemoveAt(2)
-
-
-def _stop_formats(method, bridges, enabled):
-    from Mono.Cecil.Cil import OpCodes as O
-    if (str(method.DeclaringType.Name), str(method.Name)) not in STOP_FORMAT_METHODS:
-        raise RuntimeError('Unknown stop info format method')
-    one='System.String System.String::Format(System.String,System.Object)'
-    two='System.String System.String::Format(System.String,System.Object,System.Object)'
-    # Offsets in the pinned untouched method. None of the substitutions
-    # changes the instruction width, stack, locals or branch targets.
-    sites=((0x007b,two,'StopFormatTwo'),(0x00bd,one,'StopFormatOne'),(0x01e0,one,'StopFormatOne'))
-    indexed={i.Offset:i for i in method.Body.Instructions}
-    replacements=[]
-    for offset, native, bridge in sites:
-        definition=bridges[bridge]
-        call=indexed.get(offset)
-        expected=native if enabled else str(definition.FullName)
-        if call is None or call.OpCode!=O.Call or str(call.Operand)!=expected:
-            raise RuntimeError('Unknown stop info format call')
-        if enabled:
-            replacement=definition
-        else:
-            original=next(i.Operand for i in definition.Body.Instructions
-                          if i.OpCode==O.Call and str(i.Operand)==native)
-            replacement=method.Module.ImportReference(original)
-        replacements.append((call,replacement))
-    for call,replacement in replacements:
-        call.Operand=replacement
-
-
 def _install(module):
     from runtime_import import merge_helper
     from Mono.Cecil.Cil import OpCodes as O
@@ -526,18 +297,6 @@ def _install(module):
     finally: template.Dispose(); stream.Dispose()
     own = {str(m.Name):m for m in helper.Methods}
     for key, method in _targets(module).items():
-        if key in CAMERA_REGISTRY_METHODS:
-            _camera_registry_dispose(method,True)
-            continue
-        if key in NODE_DISPOSAL_METHODS:
-            _node_dispose(method,True)
-            continue
-        if key in LOCALE_FORMAT_METHODS:
-            _locale_formats(method,own,True)
-            continue
-        if key in STOP_FORMAT_METHODS:
-            _stop_formats(method,own,True)
-            continue
         for ins in list(method.Body.Instructions):
             for name in SPECS[key]:
                 if name.startswith(('@','^','~')):continue
@@ -553,7 +312,6 @@ def _install(module):
                     break
         for bridge in (name[1:] for name in SPECS[key] if name.startswith('@')):
             if bridge=='HudRemapBuffers':_hud_buffers_bridge(method,own)
-            elif bridge=='GeometryApplyVertices':_geometry_vertices_bridge(method,own[bridge])
             elif bridge=='FontInitialMaterial':_initial_material_bridge(method,own[bridge])
             elif bridge.startswith('End'):_end_bridge(method,own[bridge[3:]],bridge)
             else:_bridge(method,own[bridge],bridge)
@@ -658,25 +416,6 @@ def _initial_material_bridge(method,target):
     method.Body.MaxStackSize=max(method.Body.MaxStackSize,10)
 
 
-def _geometry_vertices_bridge(method,target):
-    from Mono.Cecil.Cil import Instruction as I,OpCodes as O
-    items=list(method.Body.Instructions)
-    iterator,=[x for x in items if str(getattr(x.Operand,'Name',''))=='GetEnumerator']
-    anchor=iterator.Previous.Previous
-    if len(method.Body.ExceptionHandlers)!=1 or anchor.OpCode!=O.Ldarg_0:
-        raise RuntimeError('Unknown native geometry loop')
-    finish=method.Body.ExceptionHandlers[0].HandlerEnd
-    fields={str(f.Name):f for f in method.DeclaringType.Fields}
-    block=[I.Create(O.Ldstr,'CIM2_HIDPI_BRIDGE_BEGIN:GeometryApplyVertices'),I.Create(O.Pop),
-           I.Create(O.Ldarg_0),I.Create(O.Ldfld,fields['verts']),
-           I.Create(O.Ldarg_0),I.Create(O.Ldfld,fields['mRtpVerts']),I.Create(O.Ldarg_1),
-           I.Create(O.Call,target),I.Create(O.Br,finish),
-           I.Create(O.Ldstr,'CIM2_HIDPI_BRIDGE_END:GeometryApplyVertices'),I.Create(O.Pop)]
-    il=method.Body.GetILProcessor()
-    for ins in block:il.InsertBefore(anchor,ins)
-    method.Body.MaxStackSize=max(method.Body.MaxStackSize,10)
-
-
 def _bridge(method, target, name):
     from Mono.Cecil.Cil import Instruction as I, OpCodes as O
     begin=I.Create(O.Ldstr,'CIM2_HIDPI_BRIDGE_BEGIN:'+name)
@@ -770,7 +509,7 @@ def _remove_bridge(method,name):
         if name in ('EndHudOriginalTexture','EndHudOriginalAtlasTexture','EndHudRemapBuffers','EndSettingsWindow'):
             method.Body.Variables.RemoveAt(method.Body.Variables.Count-1)
         return
-    if name not in ('FontOrderPanel','FontInitialMaterial','GeometryApplyVertices') and str(items[0].Operand)!=start:raise RuntimeError('Moved HiDPI bridge')
+    if name not in ('FontOrderPanel','FontInitialMaterial') and str(items[0].Operand)!=start:raise RuntimeError('Moved HiDPI bridge')
     first=next(i for i,ins in enumerate(items) if str(ins.Operand)==start)
     index=next(i for i,ins in enumerate(items) if str(ins.Operand)==end)
     if name=='FontInitialMaterial' and items[index+2]!=_initial_material_anchor(method):
@@ -795,29 +534,11 @@ def _uninstall(module, legacy=False):
                 continue
             # Resolution submission is asynchronous and lives in WindowSubmit;
             # restore its exact Unity reference when removing any helper version.
-            owner = sources['WindowSubmit' if name=='DisplaySetResolution' else 'GeometryNativeBounds' if name=='GeometryBoundsAlreadyUpdated' else name]
+            owner = sources['WindowSubmit' if name=='DisplaySetResolution' else name]
             # Camera methods read Scale() too; identify only the native getter.
             ref = next(i.Operand for i in owner.Body.Instructions if str(i.Operand)==full)
             native[name] = module.ImportReference(ref)
-        legacy_native=set(STOP_FORMAT_METHODS) if 0<legacy<PRE_NO_REDIRTY_VERSION else set()
-        if legacy==PRE_ALLOCATION_PREVIEW_VERSION:
-            legacy_native|=ALLOCATION_OPTIMIZATION_METHODS
-        elif 0<legacy<PRE_ALLOCATION_PREVIEW_VERSION:
-            legacy_native|=PRE_STOP_OPTIMIZATION_METHODS
         for key, method in _targets(module).items():
-            if key in legacy_native:continue
-            if key in CAMERA_REGISTRY_METHODS:
-                _camera_registry_dispose(method,False)
-                continue
-            if key in NODE_DISPOSAL_METHODS:
-                _node_dispose(method,False)
-                continue
-            if key in LOCALE_FORMAT_METHODS:
-                _locale_formats(method,sources,False)
-                continue
-            if key in STOP_FORMAT_METHODS:
-                _stop_formats(method,sources,False)
-                continue
             if key in FOCUS_METHODS:
                 method.DeclaringType.Methods.Remove(method)
                 continue
@@ -848,7 +569,7 @@ def _uninstall(module, legacy=False):
                         method.Body.Instructions.Remove(ins)
                         continue
                     if name not in SPECS[key]: raise RuntimeError('Unexpected HiDPI hook')
-                    ins.OpCode = O.Callvirt if name.startswith('Camera') or name=='GeometryBoundsAlreadyUpdated' else O.Call
+                    ins.OpCode = O.Callvirt if name.startswith('Camera') else O.Call
                     ins.Operand = native[name]
         modules = {m.PInvokeInfo.Module for m in helper.Methods if m.HasPInvokeInfo}
         module.Types.Remove(helper)

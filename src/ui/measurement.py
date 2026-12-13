@@ -106,9 +106,8 @@ def load_plan(config_path):
         raise ValueError('Actual source/frozen artifact identity is required')
     if not Path(artifact['path']).is_absolute():
         raise ValueError('Artifact path must be absolute')
-    expected_names = ({'Cimod.py', 'CIM2_Modifier.py'} if artifact['kind'] == 'source'
-                      else {'Cimod.exe', 'CIM2_Modifier.exe'})
-    if Path(artifact['path']).name not in expected_names:
+    expected_name = 'CIM2_Modifier.py' if artifact['kind'] == 'source' else 'CIM2_Modifier.exe'
+    if Path(artifact['path']).name != expected_name:
         raise ValueError('Artifact must name the actual product entry/EXE')
     _hash(artifact.get('sha256'), 64)
     _hash(artifact.get('source_head'), 40)
@@ -664,7 +663,7 @@ def create_measurement_window(worker, *, config_path, trace, environment_provide
                         dialog.reject()
                     raise TimeoutError('Actual child confirmation did not appear/close')
                 dialog = QApplication.activeModalWidget()
-                if dialog is not None and dialog.parentWidget() is self.window and dialog.windowTitle() == '关于 Cimod':
+                if dialog is not None and dialog.parentWidget() is self.window and dialog.windowTitle() == '关于 CIM2 Modifier':
                     buttons = dialog.findChild(QDialogButtonBox)
                     button = buttons.button(QDialogButtonBox.StandardButton.Close) if buttons is not None else None
                     if button is None or not button.isEnabled() or not dialog.isVisible():

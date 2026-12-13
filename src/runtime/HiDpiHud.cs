@@ -1,6 +1,5 @@
 using System;
 using System.Collections;
-using System.Collections.Generic;
 using UnityEngine;
 
 // Map HUD keeps its original material identity and native panel batching.
@@ -18,7 +17,7 @@ public static partial class CIM2HiDpiV1
         internal int pendingFrame;
         internal bool active,disabled,pendingFailure,dirty,pendingActivation;
         internal string error="";
-        internal Dictionary<int,HudGlyphUse> glyphs=new Dictionary<int,HudGlyphUse>();
+        internal Hashtable glyphs=new Hashtable();
     }
     internal sealed class HudGlyphUse
     {
@@ -40,7 +39,7 @@ public static partial class CIM2HiDpiV1
         internal Color32[] pixels;
     }
     internal static Hashtable HiDpiHudAtlases=new Hashtable();
-    internal static Hashtable HiDpiHudLabels=new Hashtable(FontLabelIdentityComparer.Instance);
+    internal static Hashtable HiDpiHudLabels=new Hashtable();
     internal static Hashtable HiDpiHudOriginals=new Hashtable();
     internal static int HiDpiHudFrame=-1;
     internal static int HiDpiHudUploads;
@@ -264,8 +263,8 @@ public static partial class CIM2HiDpiV1
     {
         pixels=GlyphAtlasRasterSize(ch,pixels);
         int key=(pixels<<16)|ch;
-        HudGlyphUse entry;
-        if(use.glyphs.TryGetValue(key,out entry) && entry!=null)return entry;
+        HudGlyphUse entry=use.glyphs[key] as HudGlyphUse;
+        if(entry!=null)return entry;
         if(use.pendingFailure)return null;
         entry=new HudGlyphUse();
         GlyphBitmap bitmap=GlyphVisualReference(ch,pixels);
@@ -376,7 +375,7 @@ public static partial class CIM2HiDpiV1
             if(text!=null)for(int i=0;i<text.Length;i++)
                 if(text[i]>=32 && text[i]!=' ' && !HudOriginalSymbol(text[i]) && label.font.bmFont.GetGlyph(text[i])!=null)HudEntry(atlas,text[i],pixels);
             HudUpload(atlas);
-            use.pixels=pixels;use.text=text;
+            use.pixels=pixels;use.text=text;label.MarkAsChanged();
         }
         catch(Exception error){HudFail(atlas,error);}
     }

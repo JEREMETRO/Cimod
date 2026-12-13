@@ -512,6 +512,24 @@ def inspect_version(module):
             raise RuntimeError('Incomplete bus timetable component')
         return None
     if PREFIX+'Calendar' not in types:raise RuntimeError('Incomplete bus timetable runtime')
+    # Simulation v5 owns hooks in the live save/load methods. Verify and undo
+    # only that outer layer before inspecting ANY timetable body or backup.
+    if 'CIM2VehicleRecovery' in types:
+        from simulation_optimization import remove
+        from System.IO import MemoryStream
+        from Mono.Cecil import AssemblyDefinition
+        stream=MemoryStream()
+        copy=None
+        try:
+            module.Write(stream)
+            stream.Position=0
+            copy=AssemblyDefinition.ReadAssembly(stream)
+            if not remove(copy.MainModule) or copy.MainModule.GetType('CIM2VehicleRecovery') is not None:
+                raise RuntimeError('Incomplete vehicle recovery peer')
+            return inspect_version(copy.MainModule)
+        finally:
+            if copy is not None:copy.Dispose()
+            stream.Dispose()
     current_holder=any(name in types for name in OWNED if name.startswith('<PrivateImplementationDetails>'))
     previous_display=any(name in types for name in PRE_DEPOT_DISPLAY_CONTRACTS)
     legacy=not (current_holder or previous_display)
@@ -597,7 +615,7 @@ def apply(module,enabled):
         # The released 0.3.5 DLL used the previous Access 4 helper. Upgrade it
         # with the validated timetable hooks detached, then require the current
         # routing and native hook contracts before installing the new timetable.
-        if module.GetType('CIM2ArrivalMargin') is not None and routing_runtime_version(module) == 'access-v4-cohort':
+        if module.GetType('CIM2ArrivalMargin') is not None and routing_runtime_version(module) in ('access-v4-cohort','pre-candidate-refresh'):
             refresh_routing_runtime(module)
         _verify_peers(module)
         current={key:_method_contract(m) for key,m in _targets(module).items()}

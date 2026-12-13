@@ -2,8 +2,8 @@
 def merge_helper(module, template, helper_name):
     from System import Array, SByte, Int32, Int64, Single, Double
     from Mono.Cecil import (TypeDefinition,MethodDefinition,FieldDefinition,ParameterDefinition,
-        TypeReference,MethodReference,FieldReference,ArrayType,ByReferenceType,GenericInstanceType,GenericParameter,RequiredModifierType,OptionalModifierType,
-        MethodAttributes,FieldAttributes,ModuleReference,PInvokeInfo,InterfaceImplementation)
+        TypeReference,MethodReference,FieldReference,ArrayType,ByReferenceType,GenericInstanceType,GenericParameter,
+        MethodAttributes,FieldAttributes,ModuleReference,PInvokeInfo)
     from Mono.Cecil.Cil import Instruction,OpCodes,VariableDefinition,ExceptionHandler
     def walk(ts):
         for t in ts:
@@ -21,9 +21,6 @@ def merge_helper(module, template, helper_name):
     declare(source)
     scopes={str(x.Name):x for x in module.AssemblyReferences}
     def typ(t):
-        if t is None:return None
-        if isinstance(t,RequiredModifierType):return RequiredModifierType(typ(t.ModifierType),typ(t.ElementType))
-        if isinstance(t,OptionalModifierType):return OptionalModifierType(typ(t.ModifierType),typ(t.ElementType))
         if isinstance(t,ArrayType):return ArrayType(typ(t.ElementType),t.Rank)
         if isinstance(t,ByReferenceType):return ByReferenceType(typ(t.ElementType))
         if isinstance(t,GenericInstanceType):
@@ -99,14 +96,6 @@ def merge_helper(module, template, helper_name):
             return r
         if isinstance(o,Array[Instruction]):return Array[Instruction]([mapping[x] for x in o])
         return o
-    # Interface declarations and explicit method mappings are executable
-    # contracts too; copying only method bodies leaves invalid dispatch slots.
-    for t in walk([source]):
-        for interface in t.Interfaces:
-            mapping[t].Interfaces.Add(InterfaceImplementation(typ(interface.InterfaceType)))
-        for src in t.Methods:
-            for override in src.Overrides:
-                mapping[src].Overrides.Add(operand(override))
     for t in walk([source]):
         for src in t.Methods:
             if not src.HasBody:continue

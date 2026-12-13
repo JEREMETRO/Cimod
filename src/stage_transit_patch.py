@@ -89,16 +89,12 @@ def _targets(module):
 
 
 
-def _template(*, v3=False, v4=False, v5=False, v6=False):
+def _template(*, v3=False, v4=False):
     from System import Array,Byte
     from System.IO import MemoryStream
     from Mono.Cecil import AssemblyDefinition
-    if v6:
-        from stage_frozen_033 import BLOB
-    elif v3:
+    if v3:
         from stage_v3_blob import BLOB
-    elif v5:
-        from stage_v5_blob import BLOB
     elif v4:
         from stage_v4_blob import BLOB
     else:
@@ -118,16 +114,9 @@ def method_shape(method,native=False,foreign=None):
         tuple((str(e.HandlerType),at(e.TryStart),at(e.TryEnd),at(e.HandlerStart),at(e.HandlerEnd),at(e.FilterStart),str(e.CatchType)) for e in body.ExceptionHandlers))
 
 def type_shape(owner):
-    # CLR delegate entry points have no IL body, so the method-body check
-    # below cannot detect changes to their signatures or implementation flags.
-    bodyless = tuple((str(method.FullName), int(method.Attributes), int(method.ImplAttributes),
-                      bool(method.HasThis), bool(method.ExplicitThis), str(method.CallingConvention),
-                      tuple((str(parameter.Name), int(parameter.Attributes), bool(parameter.HasMarshalInfo))
-                            for parameter in method.Parameters))
-                     for method in owner.Methods if not method.HasBody)
     return (int(owner.Attributes),str(owner.BaseType.FullName),
         tuple((str(f.Name),int(f.Attributes),str(f.FieldType.FullName),str(f.Constant) if f.HasConstant else None)
-              for f in owner.Fields if not str(f.Name).startswith('CIM2_Access_')), bodyless)
+              for f in owner.Fields if not str(f.Name).startswith('CIM2_Access_')))
 
 def _legacy(module):
     helper=next((t for t in module.Types if str(t.FullName)==HELPER),None)
@@ -156,16 +145,6 @@ def _v4(module):
         return False
     methods = {str(method.Name) for method in helper.Methods}
     return 'TimingOptions' in methods and 'NearbyWalk' in methods and 'OriginalForecast' not in methods
-
-
-def _v5(module):
-    helper=module.GetType(HELPER)
-    return helper is not None and any(m.Name=='OriginalForecast' for m in helper.Methods) and not any(m.Name=='PhysicalStageWalk' for m in helper.Methods)
-
-
-def _v6(module):
-    helper=module.GetType(HELPER)
-    return helper is not None and any(m.Name=='PhysicalStageWalk' for m in helper.Methods) and not any(m.Name=='BusTryNextBoard' for m in helper.Methods)
 
 
 def _stage_entry(method):
@@ -304,7 +283,7 @@ def inspect_stage_transit(module):
             if m not in candidates:continue
             if m.HasBody and any(str(getattr(getattr(i.Operand,'DeclaringType',None),'FullName','')).startswith(HELPER) for i in m.Body.Instructions) and str(m.FullName) not in allowed:
                 raise RuntimeError('修复组件校验失败。')
-    template,stream=_template(v3=_v3(module), v4=_v4(module), v5=_v5(module), v6=_v6(module))
+    template,stream=_template(v3=_v3(module), v4=_v4(module))
     try:
         expected_types={str(t.FullName):type_shape(t) for t in walk(template.MainModule.Types) if str(t.FullName).startswith(HELPER)}
         actual_types={str(t.FullName):type_shape(t) for t in walk([helpers[0]])}
@@ -325,7 +304,7 @@ def needs_upgrade(module):
     version=routing_runtime_version(module)
     if not any(str(t.FullName) == HELPER for t in module.Types):
         return False
-    if version!='current' or _legacy(module) or _v2(module) or _v3(module) or _v4(module) or _v5(module) or _v6(module):
+    if version!='current' or _legacy(module) or _v2(module) or _v3(module) or _v4(module):
         return inspect_stage_transit(module)
     return False
 
@@ -339,7 +318,7 @@ def install_stage_transit(module):
     elif _v2(module):
         from stage_v2_reader import remove_stage_transit as remove_v2
         remove_v2(module)
-    elif _v3(module) or _v4(module) or _v5(module) or _v6(module):
+    elif _v3(module) or _v4(module):
         helper = next(t for t in module.Types if str(t.FullName) == HELPER)
         options = next(m for m in helper.Methods if str(m.Name) == 'TimingOptions')
         remove_stage_transit(module)
@@ -350,10 +329,6 @@ def install_stage_transit(module):
     template,stream=_template()
     try:
         from runtime_import import merge_helper
-        authored=template.MainModule.GetType(HELPER)
-        if any(m.Name=='PhysicalStageWalk' for m in authored.Methods) and module.GetType('CIM2WalkTiming') is None:
-            from walk_timing_patch import install_walk_timing
-            install_walk_timing(module)
         helper=merge_helper(module,template,HELPER)
     finally:template.Dispose();stream.Dispose()
     methods={str(m.Name):m for m in helper.Methods}

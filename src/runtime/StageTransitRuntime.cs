@@ -15,7 +15,6 @@ public static partial class CIM2StageTransit {
  // Isolated configuration copy. Injector rebinds only this validated getter.
  public static int TimingOptions(){return (180<<1)|(45<<12);}
  static long VehicleDeparture(LineData line,int index,LineData.Vehicle vehicle,long now){
-  long busDeparture;if(BusTryVehicleDeparture(line,index,vehicle,now,out busDeparture))return busDeparture;
   if(vehicle==null || !TimingReady(line,index))return -1;
   long basis=vehicle.m_nextDeparture!=0?vehicle.m_nextDeparture:vehicle.m_departure;
   long offset=line.m_stops[index].m_timeOffset;
@@ -392,10 +391,6 @@ public static partial class CIM2StageTransit {
    seen.Add(node,node);
   }
  }
- static uint PhysicalStageWalk(object handle,S node,int index,bool outgoing){
-  int row=CIM2WalkTiming.Row(handle,node);
-  return outgoing?CIM2WalkTiming.To(handle,row,index):CIM2WalkTiming.From(handle,row,index);
- }
  static bool SavedEdge(S from,S to,out uint length){
   length=0;if(from==null || from.m_connectedTo==null)return false;bool found=false;
   for(int i=0;i<from.m_connectedTo.Length;i++)if(from.m_connectedTo[i]==to){
@@ -418,7 +413,7 @@ public static partial class CIM2StageTransit {
   for(int i=0;i<next.m_connectedFrom.Length;i++)if(next.m_connectedFrom[i]==planned){
    if(next.GetConnectionLengthFrom(i)!=length)return false;found=true;
   }
-  if(found){object handle=CIM2WalkTiming.GameWalkHandle(planned.m_line.m_gameState);if(CIM2WalkTiming.TryGetDirectedTransferWalk(handle,planned,next,out walk)!=1)return false;}
+  if(found)walk=length/2;
   return found;
  }
  static bool SavedZones(S[] path,int count,LineData line,out int zones){
@@ -564,14 +559,13 @@ public static partial class CIM2StageTransit {
   var edges=from.m_connectedTo;var stops=line.m_stops;var sourceStops=from.m_line.m_stops;long lineEdit=line.m_lineEditTime,sourceEdit=from.m_line.m_lineEditTime;
   if(!Valid(from.m_line,from.m_stopIndex) || from.m_line.m_stops[from.m_stopIndex].m_segment!=from || from.m_line.m_lineEditTime>=data.m_pathFindTime)return false;
   if(!line.m_active || !line.m_complete || line.m_gameState!=citizen.m_gameState || selected<=1 || !Valid(line,selected) || line.m_stops[selected].m_segment!=chosen)return false;
-  object walkHandle=CIM2WalkTiming.GameWalkHandle(citizen.m_gameState);if(walkHandle==null)return false;
   uint original=uint.MaxValue;bool linked=false;
-  for(int i=0;i<edges.Length;i++)if(edges[i]==chosen){uint length=PhysicalStageWalk(walkHandle,from,i,true);if(linked && length!=original)return false;original=length;linked=true;}
-  if(!linked || original==uint.MaxValue || original<=20480 || data.m_length<original)return false;
+  for(int i=0;i<edges.Length;i++)if(edges[i]==chosen){uint length=from.GetConnectionLengthTo(i);if(linked && length!=original)return false;original=length;linked=true;}
+  if(!linked || original<=20480 || data.m_length<original)return false;
   bool possible=false;
   for(int i=0;i<edges.Length;i++){
    var near=edges[i] as TransportPathSegment;
-   if(near!=null && near.m_line==line && near.m_stopIndex>=1 && near.m_stopIndex<selected && (ulong)PhysicalStageWalk(walkHandle,from,i,true)+20480UL<original){possible=true;break;}
+   if(near!=null && near.m_line==line && near.m_stopIndex>=1 && near.m_stopIndex<selected && (ulong)from.GetConnectionLengthTo(i)+20480UL<original){possible=true;break;}
   }
   if(!possible || !Contiguous(path,start,data.m_pathFindTime))return false;
   TransferChecks++;int run=NativeRun(path,start);if(run<=0 || selected+run>=line.m_stops.Length || !TimingReady(line,selected+run))return false;
@@ -588,11 +582,11 @@ public static partial class CIM2StageTransit {
   for(int edge=0;edge<edges.Length;edge++){
    var near=edges[edge] as TransportPathSegment;
    if(near==null || near.m_line!=line || near.m_stopIndex<1 || near.m_stopIndex>=selected)continue;
-   int first=near.m_stopIndex;uint walk=PhysicalStageWalk(walkHandle,from,edge,true);
+   int first=near.m_stopIndex;uint walk=from.GetConnectionLengthTo(edge);
    if((ulong)walk+20480UL>=original || walk>bestWalk || !Valid(line,first) || line.m_stops[first].m_segment!=near ||
       !line.m_stops[first].m_stop.CanStopHere() || line.m_stops[first].m_stop.GetQuality()<quality || path.Length+selected-first>8192)continue;
    bool nearCross;if(!TransferCross(line,first,out nearCross))continue;
-   bool ambiguous=false;for(int j=0;j<edges.Length;j++)if(edges[j]==near && PhysicalStageWalk(walkHandle,from,j,true)!=walk){ambiguous=true;break;}if(ambiguous)continue;
+   bool ambiguous=false;for(int j=0;j<edges.Length;j++)if(edges[j]==near && from.GetConnectionLengthTo(j)!=walk){ambiguous=true;break;}if(ambiguous)continue;
    long arrival=now;if(!TimingAdd(ref arrival,TimingWalk(walk/2,citizen.m_gameState)))continue;
    long nextBoard=TimingBoard(line,first,arrival,service,gap,buffer),firstOffset=line.m_stops[first].m_timeOffset;
    if(nextBoard<0 || firstOffset<0 || nextBoard<firstOffset || nextBoard-firstOffset!=anchor)continue;
@@ -771,13 +765,8 @@ public static partial class CIM2StageTransit {
   var path=citizen.m_transportPath.m_path;if(tail==path.Length)return arrival;
   var previous=path[tail-1] as TransportPathSegment;var next=path[tail] as TransportPathSegment;
   if(previous==null || next==null)return -1;bool linked=false;long walk=0;
-  object handle=CIM2WalkTiming.GameWalkHandle(citizen.m_gameState);if(handle==null)return -1;
-  linked=CIM2WalkTiming.TryGetDirectedTransferWalk(handle,previous,next,out walk)==1;
-  if(!linked){
-   var stop=previous.m_line.m_stops[previous.m_stopIndex+1].m_stop;
-   if(stop!=null && stop==next.m_line.m_stops[next.m_stopIndex].m_stop)
-    linked=CIM2WalkTiming.TryGetPlatformWalk(handle,stop,citizen.m_gameState,out walk)==1;
-  }
+  if(next.m_connectedFrom!=null)for(int j=0;j<next.m_connectedFrom.Length;j++)if(next.m_connectedFrom[j]==previous){linked=true;walk=next.GetConnectionLengthFrom(j)/2;break;}
+  if(!linked && previous.m_line.m_stops[previous.m_stopIndex+1].m_stop==next.m_line.m_stops[next.m_stopIndex].m_stop)linked=true;
   if(!linked || !TimingAdd(ref arrival,TimingWalk(walk,citizen.m_gameState)))return -1;
   int options=TimingOptions();return TimingArrival(path,tail,0,null,0,citizen.m_gameState,arrival,-1,(options&1)!=0,(options>>1)&2047,(options>>12)&2047);
  }

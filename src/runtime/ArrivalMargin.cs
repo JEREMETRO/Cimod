@@ -45,7 +45,6 @@ public static partial class CIM2ArrivalMargin {
   return times;
  }
  public static bool WindowActive(LineData line,long now,int gap,int buffer) {
-  if(BusHasRoutingSchedule(line))return true;
   if(line==null || line.m_timeTables==null)return false;
   // Unknown UI duration must not manufacture a false disconnection. Precise
   // arrival validation still runs after search. Normal saves contain duration.
@@ -81,7 +80,7 @@ public static partial class CIM2ArrivalMargin {
   if(segment==null)return false;
   var t=segment as TransportPathSegment;
   var snap=action.CIM2_TransitSnapshot as Snapshot;
-  return t==null || (PassengerSegmentAllowed(t) && (snap==null || (t.m_line!=null && snap.Lines.ContainsKey(t.m_line))));
+  return t==null || snap==null || (t.m_line!=null && snap.Lines.ContainsKey(t.m_line));
  }
  public static bool Prepare(A action,int gap,int buffer) {
   action.CIM2_TransitSnapshot=null;
@@ -115,7 +114,6 @@ public static partial class CIM2ArrivalMargin {
 
  public static bool Ready(LineData line, int index) {
   if (line == null || line.m_stops == null || index < 0 || index >= line.m_stops.Length) return false;
-  if(BusHasRoutingSchedule(line))return BusContinuationAllowed(line,index,index) && line.m_stops[index]!=null && line.m_stops[index].m_timeOffset>=0;
   // Depot-to-first-stop routing does not define passenger timetable offsets.
   // Its completed request can remain attached until the next TickPaths.
   for (int i=index==0 ? 0 : 1; i<=index; i++) {
@@ -145,7 +143,6 @@ public static partial class CIM2ArrivalMargin {
  // Merge actual dated departures across midnight and table boundaries. A gap
  // strictly greater than the configured limit separates operating periods.
  public static long ExpandedNextBoard(LineData line, int index, long arrival, int gap, int buffer) {
-  long busBoard;if(BusTryNextBoard(line,index,arrival,gap,buffer,out busBoard))return busBoard;
   if (!Ready(line,index) || line.m_timeTables == null || arrival < 0) return -1;
   long offset=line.m_stops[index].m_timeOffset;
   if (arrival < offset) return -1;
@@ -213,22 +210,16 @@ public static partial class CIM2ArrivalMargin {
    long walk=WalkTicks((-(long)startOffset-1)/2,state);
    if(walk<0)return 0; time+=walk;
   }
-  var job=action.CIM2_TransitJob as TransitJob;
-  bool physical=RoutingOptimizationEnabled() && TimedRequest(action);
-  object walkHandle=physical?(job==null?CIM2WalkTiming.GameWalkHandle(state):job.WalkHandle):null;
   TransportPathSegment previous=null;LineData readyLine=null;int readyIndex=-1;
   for(int i=0;i<path.Length;i++) {
    var t=path[i] as TransportPathSegment;
-   if(!PassengerTransitionAllowed(previous,t) || (t!=null && !PassengerSegmentAllowed(t)))return i;
-   bool continuing=t!=null && previous!=null && previous.m_line==t.m_line && previous.m_stopIndex+1==t.m_stopIndex;
    if(i>0) {
-    long distance;
-    if(physical && !continuing){if(CIM2WalkTiming.TryGetDirectedTransferWalk(walkHandle,previous,t,out distance)!=1)return i;}
-    else distance=Connection(path[i-1],path[i])/2;
-    long walk=WalkTicks(distance,state); if(walk<0)return i; time+=walk;
+    long connection=Connection(path[i-1],path[i]);
+    // LineData.CreateSegment stores 2*max(distance-10m,0) for transfers.
+    long walk=WalkTicks(connection/2,state); if(walk<0)return i; time+=walk;
    }
    if(t!=null) {
-
+    bool continuing=previous!=null && previous.m_line==t.m_line && previous.m_stopIndex+1==t.m_stopIndex;
     if(!continuing) {
      long board=BoardFor(action,t.m_line,t.m_stopIndex,time,gap,buffer);
      if(board<0)return i; time=board;
@@ -248,11 +239,11 @@ public static partial class CIM2ArrivalMargin {
    }
    previous=t;
   }
-  return PassengerTransitionAllowed(previous,null)?-1:path.Length-1;
+  return -1;
  }
  public static bool Allowed(Exclusion bans,S from,S to) {
   for(var b=bans;b!=null;b=b.Parent)if(b.From==from && b.To==to)return false;
-  return PassengerTransitionAllowed(from as TransportPathSegment,to as TransportPathSegment);
+  return true;
  }
  // Stage execution validates only the uncompleted suffix. Its first boarding
  // uses the actual stopped vehicle departure, never a different future bus.
@@ -264,17 +255,13 @@ public static partial class CIM2ArrivalMargin {
   long time=departure;TransportPathSegment previous=null;
   for(int i=start;i<path.Length;i++) {
    S node=i<start+count?line.m_stops[index+i-start].m_segment:path[i];
-   var t=node as TransportPathSegment;if(t==null||t.m_line==null || !PassengerSegmentAllowed(t) || !PassengerTransitionAllowed(previous,t))return false;
+   var t=node as TransportPathSegment;if(t==null||t.m_line==null)return false;
    bool continuing=previous!=null&&previous.m_line==t.m_line&&previous.m_stopIndex+1==t.m_stopIndex;
    if(previous!=null&&!continuing) {
     // Missing graph linkage cannot be estimated as a zero-duration walk.
     bool linked=false;if(node.m_connectedFrom!=null)foreach(S from in node.m_connectedFrom)if(from==previous){linked=true;break;}
     if(!linked)return false;
-    long distance;
-    if(RoutingOptimizationEnabled()){
-     if(CIM2WalkTiming.TryGetDirectedTransferWalk(CIM2WalkTiming.GameWalkHandle(state),previous as TransportPathSegment,t,out distance)!=1)return false;
-    }else distance=Connection(previous,node)/2;
-    long walk=WalkTicks(distance,state);if(walk<0||time>DateTime.MaxValue.Ticks-walk)return false;time+=walk;
+    long walk=WalkTicks(Connection(previous,node)/2,state);if(walk<0||time>DateTime.MaxValue.Ticks-walk)return false;time+=walk;
     long board=NextBoard(t.m_line,t.m_stopIndex,time,gap,buffer);if(board<0)return false;time=board;
    }
    // As in Failure, the terminal ride has no subsequent boarding to validate.

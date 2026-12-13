@@ -10,8 +10,6 @@ public static partial class CIM2ArrivalMargin {
   public ulong Cost,Estimate,Length,Tie,Preference,Walking; public long Time; public int Groups,Position=-1; public bool Settled,Obsolete;
   public ulong TimedVisitedLow,TimedVisitedHigh;
   public int TimedDepth,TimedMinimumDepth;
-  public int TimedBoardings;
-  public long TimedRideTicks,TimedWalkTicks;
  }
  // Request-private reference keys with compact integer buckets. Unlike a
  // general Hashtable, this table needs neither boxing nor deletion markers.
@@ -96,8 +94,6 @@ public static partial class CIM2ArrivalMargin {
  public static bool RoutingOptimizationEnabled(){return false;}
  public static A MixPassengerSeed(A action,CitizenData owner){
   if(!RoutingOptimizationEnabled() || action==null || owner==null)return action;
-  CIM2WalkTiming.BindAccessEndpoints(action,owner.m_sourceLocation,owner.m_targetLocation,owner.m_citizenID,1337UL);
-  action.CIM2_TransitTaste=owner.m_citizenID==0?0:1+(int)(SearchTie((uint)owner.m_citizenID,null)%3);
   unchecked {
    ulong identity=(ulong)(uint)owner.m_citizenID<<32;
    if(owner.m_sourceLocation!=null)identity^=(ulong)owner.m_sourceLocation.m_objectID*6364136223846793005UL;
@@ -123,12 +119,6 @@ public static partial class CIM2ArrivalMargin {
  public static void SearchCorrected(A action,Exclusion bans,int maximum) {
   action.m_result=null;action.m_length=0;
   if(action.m_startSegments==null || action.m_endSegments==null)return;
-  bool physical=TimedRequest(action);object walkHandle=null;
-  if(physical){
-   var state=RequestState(action);var job=action.CIM2_TransitJob as TransitJob;
-   walkHandle=job==null?CIM2WalkTiming.GameWalkHandle(state):job.WalkHandle;
-   if(CIM2WalkTiming.InspectStatus(walkHandle,state)!=1)return;
-  }
   var origins=new Hashtable();var labels=new Hashtable();var heap=new SearchHeap();
   foreach(var item in action.m_startSegments) {
    if(item.m_segment==null || !Allowed(bans,null,item.m_segment) || !SegmentAllowed(action,item.m_segment))continue;
@@ -138,7 +128,7 @@ public static partial class CIM2ArrivalMargin {
   }
   foreach(var item in action.m_endSegments) {
    S node=item.m_segment;
-   if(node==null || item.m_offset<0 || !Allowed(bans,node,null) || !SegmentAllowed(action,node) || (node.m_typeMask & action.m_requiredMask)!=action.m_requiredMask)continue;
+   if(node==null || item.m_offset<0 || !SegmentAllowed(action,node) || (node.m_typeMask & action.m_requiredMask)!=action.m_requiredMask)continue;
    ulong ride=node.m_length,walk=(ulong)item.m_offset;
    ulong cost=SearchAdd(SearchWeight(action,node,ride+32768),walk);
    object group=node.m_groupObject;
@@ -155,12 +145,11 @@ public static partial class CIM2ArrivalMargin {
     if(best==null || cost<bestCost || (cost==bestCost && current.Tie<best.Tie)){best=current;bestCost=cost;bestWalk=walk;}
    }
    if(node.m_connectedFrom==null)continue;
-   int walkRow=physical?CIM2WalkTiming.Row(walkHandle,node):-1;
    for(int i=0;i<node.m_connectedFrom.Length;i++) {
     S from=node.m_connectedFrom[i];
     if(from==null || (from.m_typeMask & action.m_requiredMask)!=action.m_requiredMask || !SegmentAllowed(action,from) || !Allowed(bans,from,node))continue;
     // Connection walk has its own unweighted cost; fare/quality concern riding.
-    uint walk=physical?CIM2WalkTiming.From(walkHandle,walkRow,i):node.GetConnectionLengthFrom(i);if(walk==uint.MaxValue)continue;ulong ride=from.m_length;
+    ulong walk=node.GetConnectionLengthFrom(i),ride=from.m_length;
     ulong increment=SearchAdd(SearchWeight(action,from,ride+32768),walk);
     if(from.m_groupObject!=node.m_groupObject)increment=SearchAdd(increment,action.m_groupPenalty);
     object first=from.m_groupObject==null?current.FirstGroup:from.m_groupObject;

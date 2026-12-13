@@ -64,7 +64,7 @@ def _contract_hash(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=True).encode()).hexdigest()
 
 
-def _routing_members(module, *, without_simulation=False):
+def _routing_members(module):
     from autosave_patch import _prime,walk,type_shape,method_shape,field_shape,fingerprint
     from transit_budget import validate_search_strength
     _prime(module)
@@ -73,14 +73,11 @@ def _routing_members(module, *, without_simulation=False):
     # Simulation backup names contain the original method's metadata row ID.
     # Other installed helpers can change that ID. Resolve only backups in the
     # simulation component's validated proof to their exact original names.
-    aliases={};record={};originals={};added_fields=set();added_methods=set()
+    aliases={}
     if any(str(m.Name).startswith('CIM2_SimOriginal_') for m in owners[0].Methods):
         from simulation_optimization import _validated_state
         verified=_validated_state(module)
         if verified is None:raise RuntimeError('Arrival simulation backup is unverified')
-        if without_simulation:
-            record=verified[0];originals={name:verified[2][saved] for name,saved in record['backups']}
-            added_fields=set(record['added_fields']);added_methods=set(record['added_methods'])
         aliases={saved:'simulation backup of '+original for original,saved in verified[0]['backups']}
     rows={}
     def add(kind,member,value):
@@ -89,39 +86,15 @@ def _routing_members(module, *, without_simulation=False):
         if key in rows:raise RuntimeError('Duplicate Arrival runtime member: '+key)
         rows[key]=_contract_hash(value)
     for t in walk(owners):
-        shape=list(type_shape(t)[:-1])
-        if str(t.FullName) in record.get('original_types',{}):shape[1]=record['original_types'][str(t.FullName)]
-        add('type',t,shape)
-        for f in t.Fields:
-            if str(f.FullName) in added_fields:continue
-            shape=list(field_shape(f))
-            if str(f.FullName) in record.get('original_fields',{}):shape[0]=record['original_fields'][str(f.FullName)]
-            add('field',f,shape)
+        add('type',t,type_shape(t)[:-1])
+        for f in t.Fields:add('field',f,field_shape(f))
         for m in t.Methods:
-            if str(m.FullName) in added_methods:continue
-            if not m.HasBody:
-                # CLR delegate entry points are runtime-implemented, not empty IL.
-                # Keep their complete signature/flags inside the same pinned contract.
-                if (str(t.FullName).startswith('CIM2ArrivalMargin/Bus')
-                        and t.BaseType is not None and str(t.BaseType.FullName)=='System.MulticastDelegate'
-                        and m.IsRuntime and str(m.Name) in ('.ctor','Invoke','BeginInvoke','EndInvoke')
-                        and not (m.HasGenericParameters or m.HasCustomAttributes or m.HasSecurityDeclarations
-                                 or m.HasOverrides or m.HasPInvokeInfo)):
-                    shape=(int(m.Attributes),int(m.ImplAttributes),bool(m.HasThis),bool(m.ExplicitThis),
-                           str(m.CallingConvention),str(m.ReturnType.FullName),
-                           tuple((str(p.Name),int(p.Attributes),str(p.ParameterType.FullName),
-                                  bool(p.HasCustomAttributes),bool(p.HasMarshalInfo)) for p in m.Parameters))
-                    add('method',m,(shape,'CLR runtime delegate'))
-                    continue
-                raise RuntimeError('Missing Arrival runtime method body')
+            if not m.HasBody:raise RuntimeError('Missing Arrival runtime method body')
             name=str(m.Name)
-            if t==owners[0] and name in ('CorrectedMaxLines','SearchLimit','RoutingOptimizationEnabled','RoutingCandidatePercent'):
+            if t==owners[0] and name in ('CorrectedMaxLines','SearchLimit','RoutingOptimizationEnabled'):
                 ins=m.Body.Instructions
                 if name=='RoutingOptimizationEnabled':
                     _routing_optimization_literal(m)
-                elif name=='RoutingCandidatePercent':
-                    from transit_budget import candidate_percent
-                    candidate_percent(module)
                 else:
                     if len(ins)!=2 or str(ins[0].OpCode)!='ldc.i4' or str(ins[1].OpCode)!='ret':
                         raise RuntimeError('Arrival configuration getter is malformed: '+name)
@@ -129,10 +102,8 @@ def _routing_members(module, *, without_simulation=False):
                     if name=='SearchLimit':validate_search_strength(value)
                     elif not 0<=value<=100:raise RuntimeError('Invalid maximum lines')
                 body='configuration'
-            else:body=fingerprint(originals.get(str(m.FullName),m))
-            shape=list(method_shape(originals.get(str(m.FullName),m)))
-            if str(m.FullName) in record.get('original_method_attrs',{}):shape[0]=record['original_method_attrs'][str(m.FullName)]
-            add('method',m,(shape,body))
+            else:body=fingerprint(m)
+            add('method',m,(method_shape(m),body))
     return rows
 
 
@@ -147,107 +118,38 @@ def routing_runtime_version(module):
                     execute is not None and execute.HasBody and any(str(i.Operand)=='CIM2_PREFLIGHT_BEGIN' for i in execute.Body.Instructions)):
                 raise RuntimeError('Arrival runtime owner is missing from installed routing hooks')
         return 'absent'
-    rows=_routing_members(module,without_simulation=True)
+    rows=_routing_members(module)
     digest=_contract_hash(rows)
     if digest in _LEGACY_ROUTING:return 'legacy'
     if digest in _RELEASED_ROUTING:
         if any(rows.get(key)!=old for key,(old,new) in UPGRADE_MEMBERS.items()):
             raise RuntimeError('Arrival 升级成员与其他组件冲突。')
         return '0.2.7'
-    from arrival_legacy_028 import UPGRADE_MEMBERS as old028
-    from arrival_legacy_029 import UPGRADE_MEMBERS as old029, BOARDING_BODIES
-    boarding = dict(old029)
-    for key, body in BOARDING_BODIES.items():
-        boarding[key] = (UPGRADE_MEMBERS[key][0], body)
-    from arrival_legacy_selection import SELECTION_MEMBERS
-    from arrival_legacy_032 import UPGRADE_MEMBERS as old032
-    from arrival_legacy_access_v3 import UPGRADE_MEMBERS as old_access_v3
-    from arrival_legacy_access_v4 import UPGRADE_MEMBERS as old_access_v4
-    from arrival_legacy_033 import UPGRADE_MEMBERS as old033
-    for version, delta in (('current', UPGRADE_MEMBERS), ('0.3.3',old033), ('access-v4',old_access_v4), ('access-v3',old_access_v3), ('0.3.2', old032), ('selection',dict(old029, **SELECTION_MEMBERS)), ('boarding', boarding), ('0.2.9', old029), ('0.2.8', old028)):
-        projected = dict(rows)
-        for key, (old, new) in delta.items():
-            if projected.get(key) != new:
-                break
-            if old is None:
-                del projected[key]
-            else:
-                projected[key] = old
-        else:
-            if _contract_hash(projected) in _RELEASED_ROUTING:
-                if version != '0.2.8':
-                    _validate_transit_taste(module)
-                if version in ('current', '0.3.3', '0.3.2', 'access-v3', 'access-v4') and any(m.Name=='InspectTimedChoicesV2' for m in module.GetType('CIM2ArrivalMargin').Methods):
-                    from walk_timing_patch import validate_walk_timing, walk_contract
-                    validate_walk_timing(module)
-                    if version in ('current','0.3.3','access-v3','access-v4') and any(m.Name == 'InspectTimedChoicesV3' for m in module.GetType('CIM2ArrivalMargin').Methods):
-                        from walk_timing_patch import ACCESS_035_SHA256, validate_access_contract
-                        validate_access_contract(module)
-                        from walk_timing_blob import HELPER_SHA256
-                        from walk_timing_legacy_access_v3 import HELPER_SHA256 as ACCESS_V3_SHA256
-                        from walk_timing_legacy_access_v4 import HELPER_SHA256 as ACCESS_V4_SHA256
-                        from walk_timing_legacy_access_128 import HELPER_SHA256 as ACCESS_128_SHA256
-                        expected = {'current': (HELPER_SHA256,), '0.3.3': (HELPER_SHA256, ACCESS_035_SHA256), 'access-v3': (ACCESS_V3_SHA256,),
-                                    'access-v4': (ACCESS_V4_SHA256, ACCESS_128_SHA256)}
-                        from walk_timing_legacy_access_cohort import HELPER_SHA256 as ACCESS_COHORT_SHA256
-                        walk_hash=walk_contract(module.GetType('CIM2WalkTiming'))
-                        if version=='current' and walk_hash!=HELPER_SHA256 and walk_hash in (ACCESS_COHORT_SHA256, ACCESS_035_SHA256):
-                            return 'access-v4-cohort'
-                        if walk_hash not in expected[version]:
-                            raise RuntimeError('首末接驳运行时与当前算路组件不匹配')
-                return version
+    # Verify every candidate member before projecting its digest back onto
+    # the immutable release. Everything outside the delta remains in the hash.
+    for key,(old,new) in UPGRADE_MEMBERS.items():
+        if rows.get(key)!=new:break
+        if old is None:del rows[key]
+        else:rows[key]=old
+    else:
+        if _contract_hash(rows) in _RELEASED_ROUTING:return 'current'
     raise RuntimeError('未知的 Arrival 算路运行时指纹，无法安全升级。')
 
 
-def _validate_transit_taste(module):
-    from Mono.Cecil import FieldAttributes
-    owner=module.GetType('CIM2ArrivalMargin')
-    if owner is None:return
-    needs=any(str(getattr(i.Operand,'Name',''))=='CIM2_TransitTaste'
-              for m in owner.Methods if m.HasBody for i in m.Body.Instructions)
-    if not needs:return
-    manager=module.GetType('PathManager')
-    action=next(t for t in manager.NestedTypes if str(t.Name)=='PathFindAction')
-    fields=[f for f in action.Fields if str(f.Name)=='CIM2_TransitTaste']
-    if (len(fields)!=1 or str(fields[0].FieldType.FullName)!='System.Int32'
-            or fields[0].Attributes != FieldAttributes.Assembly):
-        raise RuntimeError('乘客稳定偏好字段损坏，拒绝修改算路组件')
-
-
 def routing_runtime_needs_upgrade(module):
-    return routing_runtime_version(module) in ('legacy','0.2.7','0.2.8','0.2.9','boarding','selection','0.3.2','access-v3','access-v4','access-v4-cohort')
+    return routing_runtime_version(module) in ('legacy','0.2.7')
 
 
 def refresh_routing_runtime(module):
     """Update the known released owner in place, retaining all external hook references."""
     version=routing_runtime_version(module)
     if version=='current':return False
-    if version not in ('0.2.7','0.2.8','0.2.9','boarding','selection','0.3.2','access-v3','access-v4','access-v4-cohort'):raise RuntimeError('Expected a verified released Arrival runtime')
-    return _refresh_released_routing(module, version)
+    if version!='0.2.7':raise RuntimeError('Expected a released 0.2.7 Arrival runtime')
+    return _refresh_released_routing(module)
 
 
-def _refresh_released_routing(module, version):
-    if version=='access-v4-cohort':
-        from walk_timing_patch import refresh_walk_timing
-        return refresh_walk_timing(module)
-    owner=module.GetType('CIM2ArrivalMargin')
-    if any(str(m.Name).startswith('CIM2_SimOriginal_') for m in owner.Methods):
-        from simulation_optimization import remove_simulation_optimization, install_simulation_optimization
-        remove_simulation_optimization(module)
-        if routing_runtime_version(module)!=version:raise RuntimeError('模拟优化的原始算路契约不匹配')
-        _refresh_released_routing(module,version)
-        install_simulation_optimization(module)
-        if routing_runtime_version(module)!='current':raise RuntimeError('模拟优化恢复后算路契约校验失败')
-        return True
-    from arrival_runtime_blob import UPGRADE_MEMBERS, UPGRADE_FROM_029, UPGRADE_FROM_BOARDING, UPGRADE_FROM_SELECTION, UPGRADE_FROM_032
-    from arrival_legacy_access_v3 import UPGRADE_MEMBERS as old_access_v3
-    from arrival_legacy_access_v4 import UPGRADE_MEMBERS as old_access_v4
-    access_v3_members = tuple(key for key,(old,new) in UPGRADE_MEMBERS.items() if old_access_v3.get(key,(old,old))[1]!=new)
-    access_v4_members = tuple(key for key,(old,new) in UPGRADE_MEMBERS.items() if old_access_v4.get(key,(old,old))[1]!=new)
-    from arrival_legacy_033 import UPGRADE_MEMBERS as old033
-    from033 = tuple(key for key,(old,new) in UPGRADE_MEMBERS.items() if old033.get(key,(old,old))[1]!=new)
-    members = {'0.3.3': from033, '0.2.9': UPGRADE_FROM_029, 'boarding': UPGRADE_FROM_BOARDING, 'selection': UPGRADE_FROM_SELECTION, '0.3.2': UPGRADE_FROM_032, 'access-v3': access_v3_members, 'access-v4': access_v4_members}.get(version, UPGRADE_MEMBERS)
-    _install_arrival_margin(module, False, 0, 0, 0, refresh=True, refresh_members=members)
+def _refresh_released_routing(module):
+    _install_arrival_margin(module, False, 0, 0, 0, refresh=True)
     if routing_runtime_version(module)!='current':
         raise RuntimeError('Arrival runtime upgrade did not reach the current contract')
     return True
@@ -258,7 +160,7 @@ def install_arrival_margin(module, enabled, gap, buffer, max_lines=0):
     _install_arrival_margin(module, enabled, gap, buffer, max_lines, refresh=False)
 
 
-def _install_arrival_margin(module, enabled, gap, buffer, max_lines, *, refresh, refresh_members=None):
+def _install_arrival_margin(module, enabled, gap, buffer, max_lines, *, refresh):
     from System import Array, Byte, SByte, Int32, Int64, Single, Double
     from System.IO import MemoryStream
     from Mono.Cecil import (AssemblyDefinition, TypeDefinition, MethodDefinition, FieldDefinition,
@@ -269,15 +171,6 @@ def _install_arrival_margin(module, enabled, gap, buffer, max_lines, *, refresh,
         for t in ts:
             yield t
             yield from walk(t.NestedTypes)
-    stream=MemoryStream(Array[Byte](base64.b64decode(BLOB)))
-    template=AssemblyDefinition.ReadAssembly(stream)
-    source=next(t for t in template.MainModule.Types if str(t.Name)=='CIM2ArrivalMargin')
-    if any(m.Name=='InspectTimedChoicesV2' for m in source.Methods) and module.GetType('CIM2WalkTiming') is None:
-        from walk_timing_patch import install_walk_timing
-        install_walk_timing(module)
-    if any(m.Name=='InspectTimedChoicesV3' for m in source.Methods):
-        from walk_timing_patch import refresh_walk_timing
-        refresh_walk_timing(module)
     types={str(t.FullName):t for t in walk(module.Types)}
     path=types['PathManager/PathFindAction']
     execute=next(m for m in path.Methods if str(m.Name)=='Execute')
@@ -316,28 +209,19 @@ def _install_arrival_margin(module, enabled, gap, buffer, max_lines, *, refresh,
         if old is not None: module.Types.Remove(old)
         for m in list(path.Methods):
             if str(m.Name)=='CIM2_ExecuteArrivalSearch':path.Methods.Remove(m)
-    if any(str(getattr(i.Operand,'Name',''))=='CIM2_TransitTaste'
-           for m in source.Methods if m.HasBody for i in m.Body.Instructions):
-        fields=[f for f in path.Fields if str(f.Name)=='CIM2_TransitTaste']
-        if not fields:
-            path.Fields.Add(FieldDefinition('CIM2_TransitTaste',FieldAttributes.Assembly,module.TypeSystem.Int32))
-        _validate_transit_taste_shape=next(f for f in path.Fields if str(f.Name)=='CIM2_TransitTaste')
-        if (len([f for f in path.Fields if str(f.Name)=='CIM2_TransitTaste'])!=1
-                or str(_validate_transit_taste_shape.FieldType.FullName)!='System.Int32'
-                or _validate_transit_taste_shape.Attributes != FieldAttributes.Assembly):
-            raise RuntimeError('乘客稳定偏好字段与新算路组件冲突')
-    mapping={};new_types=set()
+    stream=MemoryStream(Array[Byte](base64.b64decode(BLOB)))
+    template=AssemblyDefinition.ReadAssembly(stream)
+    source=next(t for t in template.MainModule.Types if str(t.Name)=='CIM2ArrivalMargin')
+    mapping={}
     def declare(t,parent=None):
-        if refresh and str(t.FullName) in types:
+        if refresh:
             mapping[t]=types[str(t.FullName)]
             for child in t.NestedTypes:declare(child,mapping[t])
             return
-        if refresh and 'type '+str(t.FullName) not in refresh_members:
-            raise RuntimeError('Unverified Arrival runtime type addition: '+str(t.FullName))
         n=TypeDefinition(t.Namespace,t.Name,t.Attributes,module.TypeSystem.Object)
         if parent is None:module.Types.Add(n)
         else:parent.NestedTypes.Add(n)
-        mapping[t]=n;types[str(t.FullName)]=n;new_types.add(t)
+        mapping[t]=n;types[str(t.FullName)]=n
         for child in t.NestedTypes:declare(child,n)
     declare(source)
     def typ(t):
@@ -353,7 +237,7 @@ def _install_arrival_margin(module, enabled, gap, buffer, max_lines, *, refresh,
         return module.ImportReference(t)
     for t in walk([source]):
         nt=mapping[t]
-        if not refresh or t in new_types:nt.BaseType=typ(t.BaseType)
+        if not refresh:nt.BaseType=typ(t.BaseType)
         old_fields={str(f.FullName):f for f in nt.Fields}
         old_methods={str(m.FullName):m for m in nt.Methods}
         for f in t.Fields:
@@ -366,13 +250,9 @@ def _install_arrival_margin(module, enabled, gap, buffer, max_lines, *, refresh,
             if refresh and str(m.FullName) in old_methods:
                 nm=old_methods[str(m.FullName)]
                 mapping[m]=nm
-                for p,np in zip(m.Parameters,nm.Parameters):
-                    # Signature and identity remain intact; align the owned
-                    # parameter metadata with a fresh current installation.
-                    np.Name=p.Name
-                    mapping[p]=np
+                for p,np in zip(m.Parameters,nm.Parameters):mapping[p]=np
                 continue
-            nm=MethodDefinition(m.Name,m.Attributes,typ(m.ReturnType));nm.ImplAttributes=m.ImplAttributes;nt.Methods.Add(nm);mapping[m]=nm
+            nm=MethodDefinition(m.Name,m.Attributes,typ(m.ReturnType));nt.Methods.Add(nm);mapping[m]=nm
             for p in m.Parameters:
                 np=ParameterDefinition(p.Name,p.Attributes,typ(p.ParameterType));nm.Parameters.Add(np);mapping[p]=np
     def operand(o):
@@ -424,15 +304,13 @@ def _install_arrival_margin(module, enabled, gap, buffer, max_lines, *, refresh,
                 setattr(ne,name,mapping.get(getattr(e,name)))
             if e.CatchType is not None:ne.CatchType=typ(e.CatchType)
             dst.Body.ExceptionHandlers.Add(ne)
-    if any(m.Name=='WakeWalkRequests' for m in source.Methods):
-        from walk_timing_patch import bind_arrival_wake
-        bind_arrival_wake(module, mapping[next(m for m in source.Methods if m.Name=='WakeWalkRequests')])
     if refresh:
         from Mono.Cecil.Cil import MethodBody
+        from arrival_runtime_blob import UPGRADE_MEMBERS
         try:
             for t in walk([source]):
                 for m in t.Methods:
-                    if m.HasBody and 'method '+str(m.FullName) in refresh_members:
+                    if 'method '+str(m.FullName) in UPGRADE_MEMBERS:
                         target=mapping[m]
                         target.Body=MethodBody(target)
                         body(m,target)

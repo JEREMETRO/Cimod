@@ -8,13 +8,12 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication
 from ui.icons import application_icon
 from ui import tokens
-from ui.copy import APP_TITLE
 
 
 def application_arguments(argv: list[str], platform: str | None = None,
                           environment: dict[str, str] | None = None) -> list[str]:
     """Use the supported Windows GDI font engine without altering global settings."""
-    arguments = list(argv) or [APP_TITLE]
+    arguments = list(argv) or ['CIM2 Modifier']
     platform = sys.platform if platform is None else platform
     environment = os.environ if environment is None else environment
     explicit = any(argument == '-platform' or argument.startswith('-platform=') for argument in arguments)
@@ -32,7 +31,7 @@ def create_application(argv: list[str]) -> QApplication:
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     application = QApplication(application_arguments(argv))
     install_chinese_translation(application)
-    application.setApplicationName(APP_TITLE)
+    application.setApplicationName('CIM2 Modifier')
     application.setOrganizationName('CIM2 Modifier')
     font = QFont(tokens.FONT_FAMILY)
     font.setPixelSize(tokens.BODY_SIZE)

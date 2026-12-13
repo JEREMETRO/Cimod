@@ -1,6 +1,5 @@
 using System;
 using System.Collections;
-using System.Reflection;
 using UnityEngine;
 
 // Fill has already applied visibility, widget order, transforms and HUD UVs.
@@ -45,173 +44,6 @@ public sealed class CIM2ObjectDisplayV1 : MonoBehaviour
         public Group group;
         public int order, queue, sequence;
         public float distance;
-    }
-
-    private struct MapLine
-    {
-        public bool Visible;
-        public int Count;
-        public Color Color;
-        public Vector3[] Points;
-    }
-    private struct MapProjection
-    {
-        public Matrix4x4 WidgetToWorld, WorldToPanel;
-        public UIWidget.Pivot Pivot;
-        public bool GenerateNormals;
-    }
-    private sealed class MapSnapshot
-    {
-        public bool Valid, Pending, Staged;
-        public int Count;
-        public float Width;
-        public Rect UV;
-        public MapProjection Projection;
-        public MapLine[] Lines = new MapLine[0];
-    }
-    private const BindingFlags MapPrivateFields = BindingFlags.Instance | BindingFlags.NonPublic;
-    private static readonly FieldInfo MapWidgetPanel = typeof(UIWidget).GetField("mPanel", MapPrivateFields);
-    private static readonly FieldInfo MapPanelMatrix = typeof(UIPanel).GetField("mWorldToLocal", MapPrivateFields);
-
-    // These records belong to one MapLinesWidget, via its injected state field.
-    // Defer only the setter's own dirty write. The native OnUpdate still sets
-    // or keeps any independent dirty flags before evaluating this request.
-    public static bool DeferMapLines(ref object storage)
-    {
-        MapSnapshot state = storage as MapSnapshot;
-        if (state == null || !state.Valid) return false;
-        state.Pending = true;
-        return true;
-    }
-    public static bool MapLinesChanged(ref object storage, MapLinesWidget widget, LineData[] lines, float width, Rect uv)
-    {
-        MapSnapshot state = storage as MapSnapshot;
-        if (state == null || !state.Pending) return false;
-        state.Pending = false;
-        try { return !state.Valid || !MapMatches(state, widget, lines, width, uv); }
-        catch (Exception) { storage = null; return true; }
-    }
-    public static void BeforeMapFill(ref object storage, MapLinesWidget widget, LineData[] lines, float width, Rect uv)
-    {
-        MapSnapshot state = storage as MapSnapshot;
-        if (state != null) state.Valid = state.Staged = false;
-        try
-        {
-            MapProjection projection;
-            if (!TryMapProjection(widget, out projection)) return;
-            if (state == null)
-            {
-                state = new MapSnapshot();
-                storage = state;
-            }
-            int oldCount = state.Count;
-            state.Count = MapLineCount(lines);
-            state.Width = width;
-            state.UV = uv;
-            state.Projection = projection;
-            if (state.Count > state.Lines.Length)
-            {
-                MapLine[] expanded = new MapLine[state.Count];
-                Array.Copy(state.Lines, expanded, state.Lines.Length);
-                state.Lines = expanded;
-            }
-            if (oldCount > Math.Max(state.Count, 0))
-                Array.Clear(state.Lines, Math.Max(state.Count, 0), oldCount - Math.Max(state.Count, 0));
-            for (int i = 0; i < state.Count; i++)
-            {
-                LineData line = lines[i];
-                BetterList<Vector3> points = line.m_mapPoints;
-                MapLine saved = state.Lines[i];
-                saved.Visible = line.m_visible;
-                saved.Count = !saved.Visible || points == null ? -1 : points.size;
-                if (saved.Count >= 0)
-                {
-                    saved.Color = line.m_type.m_defaultColor;
-                    if (saved.Count > 0)
-                    {
-                        if (saved.Points == null || saved.Points.Length < saved.Count)
-                            saved.Points = new Vector3[saved.Count];
-                        Array.Copy(points.buffer, saved.Points, saved.Count);
-                    }
-                }
-                state.Lines[i] = saved;
-            }
-            state.Staged = true;
-        }
-        catch (Exception) { storage = null; }
-    }
-    public static void AfterMapFill(ref object storage, MapLinesWidget widget, LineData[] lines, float width, Rect uv)
-    {
-        MapSnapshot state = storage as MapSnapshot;
-        if (state == null || !state.Staged) return;
-        state.Staged = false;
-        // Only a completed fill with stable input may suppress later work.
-        try { state.Valid = MapMatches(state, widget, lines, width, uv); }
-        catch (Exception) { storage = null; }
-    }
-    private static int MapLineCount(LineData[] lines) { return lines == null ? -1 : lines.Length; }
-    private static unsafe int MapFloatBits(float value) { return *(int*)&value; }
-    private static bool MapSame(float left, float right) { return MapFloatBits(left) == MapFloatBits(right); }
-    private static bool MapSame(Rect left, Rect right)
-    {
-        return MapSame(left.x, right.x) && MapSame(left.y, right.y) &&
-               MapSame(left.width, right.width) && MapSame(left.height, right.height);
-    }
-    private static bool MapSame(Color left, Color right)
-    {
-        return MapSame(left.r, right.r) && MapSame(left.g, right.g) &&
-               MapSame(left.b, right.b) && MapSame(left.a, right.a);
-    }
-    private static bool MapSame(Matrix4x4 left, Matrix4x4 right)
-    {
-        for (int i = 0; i < 16; i++)
-            if (!MapSame(left[i], right[i])) return false;
-        return true;
-    }
-    private static bool TryMapProjection(MapLinesWidget widget, out MapProjection projection)
-    {
-        projection = new MapProjection();
-        // UIWidget.panel can create a panel. Use the cached owner, and use the
-        // same cached matrix UIPanel.UpdateWidgets passes to UpdateGeometry.
-        if (widget.GetType() != typeof(MapLinesWidget) || MapWidgetPanel == null || MapPanelMatrix == null)
-            return false;
-        UIPanel panel = MapWidgetPanel.GetValue(widget) as UIPanel;
-        if (panel == null) return false;
-        Transform transform = widget.cachedTransform;
-        if (transform == null) return false;
-        projection.WorldToPanel = (Matrix4x4)MapPanelMatrix.GetValue(panel);
-        projection.WidgetToWorld = transform.localToWorldMatrix;
-        // The exact native map widget inherits pivotOffset and unit relativeSize.
-        projection.Pivot = widget.pivot;
-        projection.GenerateNormals = panel.generateNormals;
-        return true;
-    }
-    private static bool MapMatches(MapSnapshot state, MapLinesWidget widget, LineData[] lines, float width, Rect uv)
-    {
-        if (state.Count != MapLineCount(lines) || !MapSame(state.Width, width) || !MapSame(state.UV, uv)) return false;
-        MapProjection projection;
-        if (!TryMapProjection(widget, out projection) ||
-            state.Projection.Pivot != projection.Pivot || state.Projection.GenerateNormals != projection.GenerateNormals ||
-            !MapSame(state.Projection.WorldToPanel, projection.WorldToPanel) ||
-            !MapSame(state.Projection.WidgetToWorld, projection.WidgetToWorld))
-            return false;
-        for (int i = 0; i < state.Count; i++)
-        {
-            MapLine saved = state.Lines[i];
-            LineData line = lines[i];
-            if (saved.Visible != line.m_visible) return false;
-            BetterList<Vector3> points = line.m_mapPoints;
-            int count = !line.m_visible || points == null ? -1 : points.size;
-            if (count != saved.Count) return false;
-            if (count < 0) continue;
-            if (!MapSame(saved.Color, line.m_type.m_defaultColor)) return false;
-            for (int j = 0; j < count; j++)
-            {
-                Vector3 old = saved.Points[j], current = points.buffer[j];
-                if (!MapSame(old.x, current.x) || !MapSame(old.y, current.y) || !MapSame(old.z, current.z)) return false;
-            }
-        }
-        return true;
     }
 
     public static void Register(UIPanel value)
@@ -276,39 +108,6 @@ public sealed class CIM2ObjectDisplayV1 : MonoBehaviour
         return capacity < 65000 && u.buffer.Length == capacity && c.buffer.Length == capacity &&
                (n == null || n.buffer.Length == capacity) && (t == null || t.buffer.Length == capacity);
     }
-    // Finite values need only comparisons. Retain the original runtime's NaN
-    // result and signed-zero tie behavior without two IsNaN calls per vertex.
-    private static float MinBound(float left,float right)
-    {
-        if(left<right)return left;
-        if(left>=right)return right;
-        return Math.Min(left,right);
-    }
-    private static float MaxBound(float left,float right)
-    {
-        if(left>right)return left;
-        if(left<=right)return right;
-        return Math.Max(left,right);
-    }
-    private static Bounds AggregateBounds(BetterList<Vector3> vertices)
-    {
-        Vector3 first=vertices.buffer[0];
-        float ax=first.x,ay=first.y,az=first.z,bx=ax,by=ay,bz=az;
-        for(int i=1;i<vertices.size;i++)
-        {
-            Vector3 p=vertices.buffer[i];
-            // Keep the native Math tie and NaN rules. The common finite path
-            // stays in this loop instead of making six managed calls per point.
-            if(ax>=p.x)ax=p.x;else if(!(ax<p.x))ax=Math.Min(ax,p.x);
-            if(ay>=p.y)ay=p.y;else if(!(ay<p.y))ay=Math.Min(ay,p.y);
-            if(az>=p.z)az=p.z;else if(!(az<p.z))az=Math.Min(az,p.z);
-            if(bx<=p.x)bx=p.x;else if(!(bx>p.x))bx=Math.Max(bx,p.x);
-            if(by<=p.y)by=p.y;else if(!(by>p.y))by=Math.Max(by,p.y);
-            if(bz<=p.z)bz=p.z;else if(!(bz>p.z))bz=Math.Max(bz,p.z);
-        }
-        Vector3 min=new Vector3(ax,ay,az),max=new Vector3(bx,by,bz);
-        return new Bounds((min+max)*0.5f,max-min);
-    }
     private static void Copy(Chunk chunk, BetterList<Vector3> v, BetterList<Vector3> n,
                              BetterList<Vector4> t, BetterList<Vector2> u, BetterList<Color> c,
                              int offset, int count)
@@ -350,8 +149,15 @@ public sealed class CIM2ObjectDisplayV1 : MonoBehaviour
         if (group == null) { group = new Group(); group.head = head; state.groups.Add(group); }
         int needed = 1 + (count - 1) / MaxVertices;
         RemoveExtra(state, group, needed);
-        Bounds aggregateBounds=AggregateBounds(verts);
-        group.center=aggregateBounds.center;
+        Vector3 min = verts.buffer[0], max = min;
+        for (int i = 1; i < count; ++i)
+        {
+            Vector3 point = verts.buffer[i];
+            min.x = Math.Min(min.x, point.x); min.y = Math.Min(min.y, point.y); min.z = Math.Min(min.z, point.z);
+            max.x = Math.Max(max.x, point.x); max.y = Math.Max(max.y, point.y); max.z = Math.Max(max.z, point.z);
+        }
+        group.center = (min + max) * 0.5f;
+        Bounds aggregateBounds = new Bounds(group.center, max - min);
         for (int index = 0, offset = 0; index < needed; ++index)
         {
             if (index == group.chunks.Count)

@@ -1,6 +1,5 @@
 using System;
 using System.Collections;
-using System.Collections.Generic;
 using System.Reflection;
 using UnityEngine;
 
@@ -12,7 +11,7 @@ public static partial class CIM2HiDpiV1
         internal int pixels;
         internal bool hud;
         internal object ink;
-        internal Dictionary<char,FontLayoutMetric> glyphs=new Dictionary<char,FontLayoutMetric>();
+        internal Hashtable glyphs=new Hashtable();
         internal float digitCell,westernBaseline;
         internal string warmedText;
     }
@@ -58,9 +57,8 @@ public static partial class CIM2HiDpiV1
     }
     internal static FontLayoutMetric FontNaturalMetric(FontNaturalCache use,char ch)
     {
-        FontLayoutMetric metric;
-        if(use.glyphs.TryGetValue(ch,out metric))return metric;
-        metric=new FontLayoutMetric();
+        if(use.glyphs.ContainsKey(ch))return (FontLayoutMetric)use.glyphs[ch];
+        FontLayoutMetric metric=new FontLayoutMetric();
         BMGlyph glyph=use.bitmap.GetGlyph(ch);
         if(glyph==null)return metric;
         metric.bounded=true;metric.budget=Math.Max(0,glyph.advance);

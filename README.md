@@ -1,29 +1,26 @@
 # Cimod
 
-Cimod 是 Cities in Motion 2 v1.6.3 的 Windows 修改器。它可编辑居民出行偏好、公交寻路和运营时段、日常活动及游戏修复。0.3.5 改进可自定义间隔和上下行时刻表。在「公交出行」中，相关开关位于公交算路补丁之后。详见[变更记录](CHANGELOG.md)与[验证范围](docs/releases/0.3.5-acceptance.md)。
+## Cimod 0.2.9.1 · 经典算路版
 
-## 使用
+本版将公交算路回退到 **0.2.8 的直线距离算法**，同时接入新版公交班表机制。适合希望沿用旧版选路和模拟优化，又需要精细班表与双车库运营的玩家。
 
-1. 退出游戏。运行便携包中的 `Cimod.exe`，选择游戏目录 `CIM2_Data/Managed/Assembly-CSharp.dll`。
-2. 在“出行偏好”“公交出行”“日常活动”“游戏修复”中修改设置，选择“保存全部更改”，核对目标和备份路径。
-3. 保存成功后重启游戏。保留 DLL 旁的 `.cim2mod.json` 及备份。升级 Cimod 后，重新读取目标 DLL 并保存以升级补丁。
+### 算路与班表
 
-如果已有 DLL 无法识别，可以在提示框中选择「尝试修复」。程序会用原版 DLL 备份和上次保存的配置重建，经验证后替换。旧版保存的文件会尝试从现有 DLL 和随附配置中恢复设置。修复前的文件保存在备份目录的 `before-repair` 文件夹。
+- 保留 0.2.8 的候选路线、评分、共线换乘和模拟进程优化。步行接驳按直线距离估算，未引入 0.3.x 的实际步行距离预计算。
+- 接入环行精细班表和上下行独立班表。乘客按所在站点、方向和到站时间选班，错过班次后可等待下一班。
+- 支持添加副站车库、分方向派车、终点清客和跨库入库。车库详情、悬停提示和地图数字按车辆当前配属显示。
 
-“恢复备份…”恢复所选 DLL 和对应设置。多人联机请确保各方使用相同 DLL 及兼容设置。公开源码归档不含游戏程序集、存档或专有 64 位运行文件。完整便携产品仍按原构建方式内嵌匹配的 64 位运行组件。
+### 使用说明
 
-## 从源码运行或构建
+退出游戏，备份存档和游戏文件。运行 Cimod.exe，选取游戏 v1.6.3 的原版 CIM2_Data/Managed/Assembly-CSharp.dll，在「公交出行」中开启「算路算法优化」「新公交时刻表」和「按运营时间选择公交」，保存全部更改后重启游戏。建议同时开启「模拟进程优化」和「64位运行」。
 
-准备 Windows 上的 64 位 Python 3.12。新建虚拟环境，安装锁定依赖。检查或修改游戏 DLL 以及构建便携包时，需要自备 Mono.Cecil 0.11.5，将 `net40` 版本的 `Mono.Cecil.dll` 放在 `data/Mono.Cecil/lib/net40/`。
+这是以 0.2.8 为基础的独立回退版。已安装 0.3.x 补丁的玩家请先用原修改器恢复原版备份，再使用本版。请保留 DLL 旁的 .cim2mod.json 和备份。多人游戏请统一版本和设置。
 
-```powershell
-py -3.12 -m venv .venv
-$python = (Resolve-Path .\.venv\Scripts\python.exe).Path
-& $python -m pip install -r requirements-build.txt
-& $python .\Cimod.py
-.\build_portable.ps1 -PythonExe $python -BuildOnly
-```
+### 验证范围
 
-完整便携包还要求在构建前备齐与清单匹配的本地 `data/runtime64`。本地构建输出位于 `build/local/v0.3.4/package/Cimod.exe`。完整候选验证另外要求本机游戏与验证夹具。见[开发说明](docs/DEVELOPMENT.md)与[构建和发布说明](docs/RELEASING.md)。
+隔离游戏副本中已观察到环行、上下行及错过班次后的实际乘车。NSF 存档连续运行一个游戏小时，原生图表登记 29,919 趟出行，其中公交 19,992 趟，分担率 66.82%。该结果仅代表本次存档和时段。测试中仍有缺车及水上巴士线路不可达提示，车辆实际到发可能与计划存在偏差。
 
-Cimod 源码采用 [GPL-3.0-only](LICENSE)。随附第三方文件适用其各自[许可](THIRD_PARTY_NOTICES.md)。Cities in Motion 2 及游戏文件归各自权利人所有。
+
+### 构建
+
+Windows x64 Python 3.12 安装 requirements-build.txt 中的依赖，准备 data/Mono.Cecil/lib/net40/Mono.Cecil.dll 和已验证的 data/runtime64，运行 ./build_portable.ps1 -BuildOnly。

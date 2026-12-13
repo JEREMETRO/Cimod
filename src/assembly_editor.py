@@ -8,9 +8,8 @@ import os
 import struct
 from pathlib import Path
 from model_settings import *
-from file_storage import sha256, _commit_assembly_pair, drop_retired_schedule_setting
-from transit_budget import (configure_search_strength, validate_search_strength,
-                            configure_candidate_percent, validate_candidate_percent, CANDIDATE_PERCENT_DEFAULT)
+from file_storage import sha256, _commit_assembly_pair
+from transit_budget import configure_search_strength, validate_search_strength
 
 def patch_i32(data: bytearray, offset: int, value: int) -> None:
     data[offset:offset + 4] = struct.pack("<i", int(value))
@@ -60,7 +59,6 @@ class AssemblyEditor:
             if not sidecar_trusted:
                 self.pe = None
                 raise ValueError("程序集旁存在与当前 DLL 不匹配的 sidecar，拒绝修改")
-        drop_retired_schedule_setting(sidecar_meta)
         self.sidecar_meta = sidecar_meta
         if self.original_sha256 == EXPECTED_ASSEMBLY_SHA256:
             self.trust_kind = "original"
@@ -154,16 +152,6 @@ class AssemblyEditor:
     def schedule_settings(self) -> dict:
         """Return persisted schedule settings, filling legacy v2/v3 gaps."""
         schedule = dict(self.sidecar_meta.get("plan_schedule") or {})
-        # A trusted older sidecar may omit transit fields which are already
-        # installed. Missing keys inherit the source DLL, not fresh defaults.
-        from transit_install import TRANSIT_SERVICE_KEYS, installed_transit_settings
-        native_keys = {*TRANSIT_SERVICE_KEYS, 'max_lines', 'transit_search_strength', 'transit_time_multiplier'}
-        if self.trust_kind == 'sidecar' and native_keys.difference(schedule):
-            from autosave_editor import _read_runtime
-            for key, value in _read_runtime(self, installed_transit_settings).items():
-                schedule.setdefault(key, value)
-            if 'transit_time_multiplier' not in schedule:
-                schedule['transit_time_multiplier'] = self.transit_time_multiplier()
         result = {"enabled": bool(schedule.get("enabled")), **PLAN_DEFAULTS,
                   "transit_time_multiplier": TRANSIT_TIME_MULTIPLIER_DEFAULT,
                   "max_lines": 0,
@@ -200,7 +188,6 @@ class AssemblyEditor:
         if not 0 <= result["transit_first_departure_buffer_minutes"] <= 1440:
             raise ValueError("sidecar 中的首班缓冲无效")
         result["transit_search_strength"] = validate_search_strength(schedule.get("transit_search_strength", 256))
-        result['transit_candidate_percent'] = self.transit_candidate_percent()
         model = schedule.get("plan_chain_model") or {}
         result["chain_mode"] = "template" if model.get("enabled") else "original"
         try:
@@ -208,19 +195,6 @@ class AssemblyEditor:
         except (TypeError, ValueError):
             result["chain_probabilities"] = validate_chain_probabilities(CHAIN_RECOMMENDED_BP)
         return result
-
-    def transit_candidate_percent(self) -> int:
-        key=('CIM2ArrivalMargin','RoutingCandidatePercent')
-        if key not in self._method_tokens:
-            return 20 if ('CIM2ArrivalMargin','RoutingOptimizationEnabled') in self._method_tokens else CANDIDATE_PERCENT_DEFAULT
-        _,row=self._method(*key)
-        ins=self.read_method_body(self.pe.get_data(row.Rva,128)).instructions
-        if len(ins)!=2 or ins[1].mnemonic!='ret':raise RuntimeError('随机候选范围 getter 结构无效')
-        code=ins[0].mnemonic
-        if code in ('ldc.i4','ldc.i4.s'):value=int(ins[0].operand)
-        elif code in tuple('ldc.i4.'+str(i) for i in range(9)):value=int(code[-1])
-        else:raise RuntimeError('随机候选范围常量无效')
-        return validate_candidate_percent(value)
 
     def _weight_blob_offsets(self) -> dict[str, int]:
         names = {"TimeImportance": "$$field-6", "MoneyImportance": "$$field-7",
@@ -416,12 +390,11 @@ class AssemblyEditor:
                               max_lines=0, transit_service_enabled=False,
                               transit_service_gap_minutes=TRANSIT_SERVICE_GAP_DEFAULT,
                               transit_first_departure_buffer_minutes=TRANSIT_FIRST_DEPARTURE_BUFFER_DEFAULT,
-                              transit_search_strength=256, transit_candidate_percent=None):
+                              transit_search_strength=256):
         """Write native transit controls while preserving existing daily-plan code/settings."""
         values = [int(v) for v in (transit_time_multiplier, max_lines, transit_service_gap_minutes,
                                   transit_first_departure_buffer_minutes)]
         transit_search_strength = validate_search_strength(transit_search_strength)
-        if transit_candidate_percent is not None:transit_candidate_percent=validate_candidate_percent(transit_candidate_percent)
         multiplier, maximum, gap, buffer = values
         if not (0 <= multiplier <= 1000 and 0 <= maximum <= 100 and 1 <= gap <= 1440 and 0 <= buffer <= 1440):
             raise ValueError("公交补丁参数超出允许范围")
@@ -440,7 +413,6 @@ class AssemblyEditor:
             self._patch_tickidle_transit_multiplier(assembly, multiplier)
             install_transit_guards(assembly.MainModule, maximum, bool(transit_service_enabled), gap, buffer)
             configure_search_strength(assembly.MainModule, transit_search_strength)
-            transit_candidate_percent=configure_candidate_percent(assembly.MainModule,transit_candidate_percent)
             assembly.Write(str(target))
         finally:
             if assembly is not None: assembly.Dispose()
@@ -454,7 +426,7 @@ class AssemblyEditor:
                         transit_time_multiplier=multiplier, max_lines=maximum,
                         max_lines_enabled=bool(maximum), transit_service_enabled=bool(transit_service_enabled),
                         transit_service_gap_minutes=gap, transit_first_departure_buffer_minutes=buffer,
-                        transit_search_strength=transit_search_strength,transit_candidate_percent=transit_candidate_percent)
+                        transit_search_strength=transit_search_strength)
         sidecar = self.path.with_suffix(self.path.suffix + '.cim2mod.json')
         temporary = sidecar.with_name(sidecar.name + '.tmp')
         temporary.write_text(json.dumps(dict(self.sidecar_meta, base_sha256=EXPECTED_ASSEMBLY_SHA256,
@@ -471,6 +443,7 @@ class AssemblyEditor:
                                   morning_dispersion_minutes: int = PLAN_DEFAULTS["morning_dispersion_minutes"],
                                   leisure_dispersion_minutes: int = PLAN_DEFAULTS["leisure_dispersion_minutes"],
                                   evening_dispersion_minutes: int = PLAN_DEFAULTS["evening_dispersion_minutes"],
+                                  evening_supplement_percent: int = PLAN_DEFAULTS["evening_supplement_percent"],
                                   transit_time_multiplier: int = TRANSIT_TIME_MULTIPLIER_DEFAULT,
                                   max_lines: int = 0,
                                   transit_service_enabled: bool = False,
@@ -478,7 +451,7 @@ class AssemblyEditor:
                                   transit_first_departure_buffer_minutes: int = TRANSIT_FIRST_DEPARTURE_BUFFER_DEFAULT,
                                   chain_mode: str = "original",
                                   chain_probabilities: dict | None = None,
-                                  transit_search_strength: int = 256, transit_candidate_percent: int | None = None) -> None:
+                                  transit_search_strength: int = 256) -> None:
         """Add or update the pre-generation and optional template-chain helpers."""
         for name, value in (("morning_minutes", morning_minutes),
                             ("leisure_minutes", leisure_minutes),
@@ -496,6 +469,9 @@ class AssemblyEditor:
         }
         if any(not 1 <= value <= 1000 for value in dispersions.values()):
             raise ValueError("计划时间离散度必须在 1..1000 分钟之间")
+        evening_supplement_percent = int(evening_supplement_percent)
+        if not 0 <= evening_supplement_percent <= 100:
+            raise ValueError("晚间追加计划上限必须在 0%..100% 之间")
         transit_time_multiplier = int(transit_time_multiplier)
         if not 0 <= transit_time_multiplier <= 1000:
             raise ValueError("公交方案比较乘数必须在 0..1000 之间")
@@ -503,7 +479,6 @@ class AssemblyEditor:
         if not 0 <= max_lines <= 100:
             raise ValueError("公交搜索线路上限必须在 0..100 之间；0 表示不限")
         transit_search_strength = validate_search_strength(transit_search_strength)
-        if transit_candidate_percent is not None:transit_candidate_percent=validate_candidate_percent(transit_candidate_percent)
         transit_service_gap_minutes = int(transit_service_gap_minutes)
         transit_first_departure_buffer_minutes = int(transit_first_departure_buffer_minutes)
         if not 1 <= transit_service_gap_minutes <= 1440:
@@ -1076,7 +1051,6 @@ class AssemblyEditor:
             install_transit_guards(module, max_lines, transit_service_enabled,
                                    transit_service_gap_minutes, transit_first_departure_buffer_minutes)
             configure_search_strength(module, transit_search_strength)
-            transit_candidate_percent=configure_candidate_percent(module,transit_candidate_percent)
             writer = __import__("Mono.Cecil").Cecil.WriterParameters(); writer.WriteSymbols = False
             if temp_path.exists(): temp_path.unlink()
             assembly.Write(str(temp_path), writer)
@@ -1101,6 +1075,7 @@ class AssemblyEditor:
                          "leisure_minutes": leisure_minutes,
                          "new_citizen_cutoff_minutes": new_citizen_cutoff_minutes,
                          "pregen_end_minutes": pregen_end_minutes, **dispersions,
+                         "evening_supplement_percent": evening_supplement_percent,
                          "transit_time_multiplier": transit_time_multiplier,
                          "max_lines": max_lines,
                          "max_lines_enabled": bool(max_lines),
@@ -1108,7 +1083,6 @@ class AssemblyEditor:
                          "transit_service_gap_minutes": transit_service_gap_minutes,
                          "transit_first_departure_buffer_minutes": transit_first_departure_buffer_minutes,
                          "transit_search_strength": transit_search_strength,
-                         "transit_candidate_percent": transit_candidate_percent,
                          "activity_probabilities": probs,
                          "plan_chain_model": {"enabled": chain_mode == "template",
                                               "schema_version": 1,
@@ -1234,18 +1208,6 @@ class AssemblyEditor:
 
     def hidpi_needs_upgrade(self) -> bool:
         return self.hidpi_component_info()['requires_upgrade']
-
-    def bus_timetable_enabled(self) -> bool:
-        from bus_timetable_editor import read_bus_timetable
-        return read_bus_timetable(self)
-
-    def prepare_bus_timetable_inspection(self) -> bool:
-        from bus_timetable_editor import prepare_inspection
-        return prepare_inspection(self)
-
-    def patch_bus_timetable(self, enabled: bool) -> bool:
-        from bus_timetable_editor import patch_bus_timetable
-        return patch_bus_timetable(self, enabled, EXPECTED_ASSEMBLY_SHA256, sha256, _commit_assembly_pair)
 
     def apply_hidpi_settings(self, settings: dict) -> None:
         from hidpi_editor import apply_hidpi

@@ -130,8 +130,7 @@ def confirm_save(parent, snapshot, changes, scope: SaveScope, backup_root: Path)
                    SaveScope.MULTIPLAYER_FIX: 'multiplayer_sync'}
     title = (copy.SAVE_ALL if scope == SaveScope.ALL_CHANGES else FIELDS['simulation.enabled'].label
              if scope == SaveScope.SIMULATION_FIX else copy.STAGE_FIX['confirm']
-             if scope == SaveScope.STAGE_FIX else copy.BUS_TIMETABLE_FIX['confirm']
-             if scope == SaveScope.BUS_TIMETABLE_FIX else copy.FIXES[repair_keys[scope]]['confirm'])
+             if scope == SaveScope.STAGE_FIX else copy.FIXES[repair_keys[scope]]['confirm'])
     targets = [str(snapshot.identity.path)]
     if changes.dirty_keys & {'simulation.enabled', 'simulation.x64_enabled'}:
         desired = bool(changes.values.get('simulation.enabled') and changes.values.get('simulation.x64_enabled'))
@@ -154,15 +153,6 @@ def confirm_restore(parent, snapshot, backup) -> bool:
     dialog = TextDialog(parent, '恢复备份', lines,
                         QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
     dialog.buttons.button(QDialogButtonBox.StandardButton.Ok).setText('恢复')
-    return dialog.exec() == QDialog.DialogCode.Accepted
-
-
-def confirm_file_repair(parent, target: Path) -> bool:
-    dialog = TextDialog(parent, '识别失败，是否尝试修复游戏文件？',
-                        [str(target), '将根据上次保存的配置尝试重建 DLL。重建通过验证后才会替换，并保留修复前的文件。'],
-                        QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-    dialog.buttons.button(QDialogButtonBox.StandardButton.Ok).setText('尝试修复')
-    dialog.buttons.button(QDialogButtonBox.StandardButton.Cancel).setDefault(True)
     return dialog.exec() == QDialog.DialogCode.Accepted
 
 
@@ -275,7 +265,7 @@ def show_file_info(parent, snapshot, backup) -> None:
 def show_about(parent) -> None:
     version_path = RESOURCE_ROOT / 'VERSION'
     version = version_path.read_text(encoding='utf-8').strip() if version_path.exists() else '未知'
-    dialog = TextDialog(parent, '关于 Cimod',
+    dialog = TextDialog(parent, '关于 CIM2 Modifier',
                         ['应用版本：' + version, copy.APP_SUBTITLE], QDialogButtonBox.StandardButton.Close,
                         heading=copy.APP_TITLE, preferred_width=400)
     dialog.setObjectName('aboutDialog')

@@ -16,6 +16,19 @@ __all__ = [*_settings_exports, "AssemblyEditor", "RulesetEditor", "RULE_DEFAULTS
            "RULE_PRESETS", "patch_i32", "sha256", "backup", "restore", "packaged_smoke_test"]
 
 def main():
+    if len(sys.argv)==3 and sys.argv[1]=='--classic-test':
+        from classic_smoke import test_classic
+        path=Path(sys.argv[2]).resolve()
+        if 'test_workspace' not in path.parts:
+            raise SystemExit(2)
+        try:
+            result=test_classic(path)
+        except Exception:
+            import traceback
+            result=dict(ok=False,error=traceback.format_exc())
+        with path.with_name('classic-result.json').open('x',encoding='utf-8') as stream:
+            json.dump(result,stream,ensure_ascii=False)
+        raise SystemExit(0 if result['ok'] else 1)
     if len(sys.argv) == 3 and sys.argv[1] == '--packaged-runtime-test':
         from cli_smoke import packaged_runtime_test
         target = Path(sys.argv[2])

@@ -6,7 +6,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import logging
-import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -16,11 +15,9 @@ from assembly_editor import AssemblyEditor
 import file_storage
 from model_settings import (ACTIVITY_PROBABILITY_DEFAULTS, CHAIN_DAY_TYPES,
                             CHAIN_TEMPLATES, EXPECTED_ASSEMBLY_SHA256, GROUPS, PLAN_DEFAULTS)
-from application.settings_schema import (EditorSnapshot, FIELDS, FileIdentity, SaveScope, ValidatedChanges,
-                                         format_value, validate_draft)
+from application.settings_schema import EditorSnapshot, FileIdentity, SaveScope, ValidatedChanges
 
 logger = logging.getLogger(__name__)
-RECOVERY_SETTINGS = (*FIELDS, 'daily.enabled')
 
 
 @dataclass(frozen=True)
@@ -57,16 +54,6 @@ class SaveResult:
 
 def _sidecar(path: Path) -> Path:
     return path.with_suffix(path.suffix + '.cim2mod.json')
-
-
-def _remember_editor_settings(work: Path, values: dict) -> None:
-    sidecar = _sidecar(work)
-    meta = json.loads(sidecar.read_text(encoding='utf-8')) if sidecar.is_file() else {}
-    meta['base_sha256'] = EXPECTED_ASSEMBLY_SHA256
-    meta['modified_sha256'] = file_storage.sha256(work)
-    meta['editor_settings'] = {key: values[key] for key in RECOVERY_SETTINGS if key in values}
-    file_storage.drop_retired_schedule_setting(meta)
-    sidecar.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding='utf-8')
 
 
 def _identity(path: Path) -> FileIdentity:
@@ -106,12 +93,8 @@ def _staging_directory(target: Path, prefix: str):
 
 
 class EditorService:
-    def __init__(self, backup_root: Path, *, dpi_store=None, dpi_directory=None):
+    def __init__(self, backup_root: Path):
         self.backup_root = Path(backup_root)
-        from application.player_dpi import WindowsLayers
-        self._dpi_store = dpi_store if dpi_store is not None else (WindowsLayers() if os.name == "nt" else None)
-        self._dpi_directory = Path(dpi_directory) if dpi_directory is not None else (
-            Path(os.environ.get("LOCALAPPDATA", Path.home())) / "CIM2_Modifier" / "player-dpi")
 
     def _runtime_manager(self, path):
         from app_paths import RESOURCE_ROOT
@@ -119,54 +102,15 @@ class EditorService:
         from application.native_runtime import NativeRuntimeManager
         return NativeRuntimeManager(path, RESOURCE_ROOT / 'data/runtime64', self.backup_root, MANIFEST_SHA256)
 
-    def _dpi_executable(self, path):
-        if self._dpi_store is None:
-            return None
-        manager = self._runtime_manager(path)
-        if manager.game_root is None:
-            return None
-        executable = manager.game_root / 'CIM2.exe'
-        return executable if executable.is_file() else None
-
-    def _dpi_needs_upgrade(self, path, enabled):
-        from application.player_dpi import DpiSession, PlayerDpiConflict, journal_path, plan
-
-        executable = self._dpi_executable(path)
-        if executable is None:
-            return False
-        executable = executable.resolve()
-        try:
-            journal = DpiSession(self._dpi_store, executable, journal_path(executable, self._dpi_directory))
-            if journal.pending:
-                return True
-            if not enabled and journal.owner is None:
-                return False
-            return plan(self._dpi_store, executable, enabled, journal.owner).changed
-        except (PlayerDpiConflict, OSError, ValueError):
-            # Keep the editor usable so Save can report the specific conflict.
-            return True
-
-    def _refresh_dpi_readiness(self, snapshot):
-        values = snapshot.values
-        dpi_upgrade = self._dpi_needs_upgrade(snapshot.identity.path, bool(values.get('hidpi.enabled')))
-        values['hidpi.dpi_requires_upgrade'] = dpi_upgrade
-        values['hidpi.requires_upgrade'] = bool(values.get('hidpi.managed_requires_upgrade')) or dpi_upgrade
-
     def inspect(self, path: Path) -> EditorSnapshot:
-        return self._inspect(path)
-
-    def _inspect(self, path: Path, *, recover_timetable=False) -> EditorSnapshot:
         path = Path(path).resolve()
         try:
             identity = _identity(path)
             editor = AssemblyEditor(path)
             try:
                 from application.simulation_context import prepare_inspection
-                if recover_timetable:
-                    from bus_timetable_editor import prepare_inspection as prepare_bus
-                    bus_timetable_enabled = prepare_bus(editor, recovery=True)
-                else:
-                    bus_timetable_enabled = editor.prepare_bus_timetable_inspection()
+                from classic_bus import project
+                timetable = project(editor)
                 simulation_enabled = prepare_inspection(editor)
                 from managed_inspection import runtime_inspection
                 with runtime_inspection(editor):
@@ -189,16 +133,14 @@ class EditorService:
                                    'transit.service_gap_minutes': schedule['transit_service_gap_minutes'],
                                    'transit.first_buffer_minutes': schedule['transit_first_departure_buffer_minutes'],
                                    'transit.search_strength': schedule['transit_search_strength'],
-                                   'transit.candidate_percent': schedule['transit_candidate_percent'],
                                    'daily.enabled': schedule['enabled'], 'daily.chain_mode': schedule['chain_mode'],
                                    'fixes.ui_mesh_capacity': fixes['ui_mesh_capacity'],
                                    'fixes.stage_transit': fixes['stage_transit'],
                                    'fixes.multiplayer_sync': fixes['multiplayer_sync'],
-                                   'fixes.bus_timetable': bus_timetable_enabled,
-                                   'fixes.bus_timetable_requires_upgrade': editor._bus_timetable_requires_upgrade,
                                    'fixes.object_display': editor.object_display_settings(),
                                    'fixes.map_recovery': editor.map_recovery_settings()})
                     values.update({f'daily.{key}': schedule[key] for key in PLAN_DEFAULTS})
+                    values['fixes.bus_timetable'] = timetable
                     values['simulation.enabled'] = simulation_enabled
                     values['simulation.requires_upgrade'] = editor._simulation_requires_upgrade
                     runtime = self._runtime_manager(path)
@@ -208,7 +150,7 @@ class EditorService:
                     values['autosave.auto_city'] = not bool(autosave['city_name'])
                     values['autosave.requires_upgrade'] = autosave_upgrade
                     values['hidpi.enabled'] = hidpi['enabled']
-                    values['hidpi.managed_requires_upgrade'] = hidpi['requires_upgrade']
+                    values['hidpi.requires_upgrade'] = hidpi['requires_upgrade']
                     values.update({'fixes.' + key + '_requires_upgrade': value
                                    for key, value in editor.repair_upgrade_settings().items()})
                     values.update({f'daily.{key}': value for key, value in schedule['activity_probabilities'].items()})
@@ -219,7 +161,6 @@ class EditorService:
             finally:
                 editor.close()
             self._check_identity(identity)
-            self._refresh_dpi_readiness(snapshot)
             return snapshot
         except OperationError:
             raise
@@ -301,24 +242,13 @@ class EditorService:
         repair_keys = {SaveScope.MAP_FIX: 'fixes.map_recovery',
                        SaveScope.UI_FIX: 'fixes.ui_mesh_capacity',
                        SaveScope.STAGE_FIX: 'fixes.stage_transit',
-                       SaveScope.BUS_TIMETABLE_FIX: 'fixes.bus_timetable',
                        SaveScope.MULTIPLAYER_FIX: 'fixes.multiplayer_sync'}
         allowed = ({repair_keys[scope]} if scope in repair_keys else
                    frozenset(k for k in changes.dirty_keys if k.startswith('simulation.'))
                    if scope == SaveScope.SIMULATION_FIX else changes.dirty_keys)
         dirty = changes.dirty_keys & allowed
         if not dirty:
-            backup = self.find_backup(snapshot.identity)
-            enabled = bool(snapshot.values.get('hidpi.enabled'))
-            if scope != SaveScope.ALL_CHANGES or not self._dpi_needs_upgrade(snapshot.identity.path, enabled):
-                return SaveResult(deepcopy(snapshot), scope, False, backup)
-            try:
-                result, changed = self._commit_player_dpi(snapshot, None, None, backup, None, enabled)
-            except OperationError:
-                raise
-            except Exception as error:
-                raise self._error('dpi_commit_failed', error, backup=backup) from error
-            return SaveResult(result, scope, changed, backup)
+            return SaveResult(deepcopy(snapshot), scope, False, self.find_backup(snapshot.identity))
         if any(key.startswith(('daily.', 'chains.')) for key in dirty) and not changes.include_daily_plan:
             raise OperationError('invalid_scope', '日常活动草稿未纳入保存范围。')
         # Values from unselected pages never override the disk snapshot.
@@ -330,9 +260,7 @@ class EditorService:
             desired_native = bool(snapshot.values.get('simulation.x64_enabled'))
             if dirty & {'simulation.enabled', 'simulation.x64_enabled'}:
                 desired_native = bool(values.get('simulation.enabled') and values.get('simulation.x64_enabled'))
-            native_plan = (None if dirty == {'fixes.bus_timetable'} else
-                           self._runtime_manager(snapshot.identity.path).prepare(desired_native,
-                               audio_enabled=bool(values.get('simulation.enabled'))))
+            native_plan = self._runtime_manager(snapshot.identity.path).prepare(desired_native,audio_enabled=bool(values.get('simulation.enabled')))
             backup = self._backup(snapshot.identity)
             with _staging_directory(snapshot.identity.path, '.cim2mod.transaction.') as folder:
                 work = folder / snapshot.identity.path.name
@@ -340,7 +268,13 @@ class EditorService:
                 if _sidecar(snapshot.identity.path).exists():
                     shutil.copy2(_sidecar(snapshot.identity.path), _sidecar(work))
                 apply_values = values if scope == SaveScope.ALL_CHANGES else dict(values, **{'autosave.requires_upgrade': False})
-                self._apply(work, apply_values, dirty, changes.include_daily_plan)
+                from classic_bus import stage
+                if snapshot.values['fixes.bus_timetable']:
+                    stage(work,False)
+                if dirty - {'fixes.bus_timetable'}:
+                    self._apply(work, apply_values, dirty, changes.include_daily_plan)
+                if values['fixes.bus_timetable']:
+                    stage(work,True)
                 staged = self.inspect(work)
                 for key in dirty:
                     actual = native_plan.expected_enabled if key == 'simulation.x64_enabled' else staged.values.get(key)
@@ -357,18 +291,10 @@ class EditorService:
                 if ('simulation.enabled' in dirty and values.get('simulation.requires_upgrade') is True
                         and staged.values.get('simulation.requires_upgrade') is not False):
                     raise RuntimeError('修复安装校验失败。')
-                saved_values = dict(staged.values)
-                if native_plan is not None:
-                    saved_values['simulation.x64_enabled'] = native_plan.expected_enabled
-                _remember_editor_settings(work, saved_values)
                 self._check_identity(snapshot.identity)
                 committing = True
-                staged_sidecar = _sidecar(work) if _sidecar(work).exists() else None
-                if 'hidpi.enabled' in dirty:
-                    result, _ = self._commit_player_dpi(snapshot, work, staged_sidecar, backup, native_plan,
-                                                        bool(staged.values.get('hidpi.enabled')))
-                else:
-                    result = self._commit_and_read(snapshot, work, staged_sidecar, backup, native_plan=native_plan)
+                result = self._commit_and_read(snapshot, work, _sidecar(work) if _sidecar(work).exists() else None, backup,
+                                               native_plan=native_plan)
                 return SaveResult(result, scope, True, backup)
         except OperationError:
             raise
@@ -378,12 +304,6 @@ class EditorService:
 
     def _apply(self, work: Path, values: dict, dirty: frozenset[str], include_daily: bool) -> None:
         from application.simulation_context import prepare_work, patch_managed
-        bus_key = 'fixes.bus_timetable'
-        if dirty == {bus_key}:
-            self._patch_bus_timetable(work, values[bus_key])
-            return
-        prior_bus = self._patch_bus_timetable(work, False)
-        bus_enabled = values[bus_key] if bus_key in dirty else prior_bus
         prior_simulation = prepare_work(work)
         simulation_enabled = values.get('simulation.enabled', prior_simulation)
         original_meta = json.loads(_sidecar(work).read_text(encoding='utf-8')) if _sidecar(work).exists() else {}
@@ -414,8 +334,6 @@ class EditorService:
                                transit_service_gap_minutes=values['transit.service_gap_minutes'],
                                transit_first_departure_buffer_minutes=values['transit.first_buffer_minutes'],
                                transit_search_strength=values['transit.search_strength'])
-                if 'transit.candidate_percent' in dirty:
-                    transit['transit_candidate_percent'] = values['transit.candidate_percent']
                 if include_daily:
                     kwargs = {key: values[f'daily.{key}'] for key in PLAN_DEFAULTS}
                     kwargs.update(activity_probabilities={key: values[f'daily.{key}'] for key in ACTIVITY_PROBABILITY_DEFAULTS},
@@ -477,61 +395,13 @@ class EditorService:
 
         if simulation_enabled:
             patch_managed(work, True)
-        if bus_enabled:
-            self._patch_bus_timetable(work, True)
-
-    @staticmethod
-    def _patch_bus_timetable(work: Path, enabled: bool) -> bool:
-        editor = AssemblyEditor(work)
-        try:
-            return editor.patch_bus_timetable(enabled)
-        finally:
-            editor.close()
-
-    @staticmethod
-    def _dpi_file_pair(target, sidecar):
-        return file_storage.sha256(target), file_storage.sha256(sidecar) if sidecar is not None and sidecar.exists() else None
-
-    def _commit_player_dpi(self, snapshot, work, sidecar, backup, native_plan, enabled):
-        from application.player_dpi import locked_session
-
-        target = snapshot.identity.path
-        executable = self._dpi_executable(target)
-        if executable is None:
-            return self._commit_and_read(snapshot, work, sidecar, backup, native_plan=native_plan), False
-        with locked_session(self._dpi_store, executable, self._dpi_directory) as dpi:
-            self._check_identity(snapshot.identity)
-            if work is not None and not enabled and dpi.owner is None and not dpi.pending:
-                return self._commit_and_read(snapshot, work, sidecar, backup, native_plan=native_plan), False
-            original = self._dpi_file_pair(target, _sidecar(target))
-            recovered = bool(dpi.pending)
-            dpi.recover(original, bool(snapshot.values.get('hidpi.enabled')))
-            staged = original if work is None else self._dpi_file_pair(work, sidecar)
-            changed = dpi.prepare(enabled, original, staged, native_plan is not None and native_plan.changed)
-            try:
-                if work is None:
-                    result = self.inspect(target)
-                    dpi.finish()
-                    self._refresh_dpi_readiness(result)
-                    return result, changed or recovered
-                result = self._commit_and_read(snapshot, work, sidecar, backup, native_plan=native_plan,
-                                               after_verified=dpi.finish if changed else None)
-            except Exception as error:
-                if dpi.pending and getattr(error, 'file_state', None) != 'unknown':
-                    try:
-                        dpi.abort(files_restored=self._dpi_file_pair(target, _sidecar(target)) == original)
-                    except Exception as recovery:
-                        raise self._error('dpi_rollback_failed', RuntimeError(
-                            f'{error}；DPI 恢复记录已保留：{recovery}'), 'unknown', backup) from error
-                raise
-            self._refresh_dpi_readiness(result)
-            return result, changed or recovered
 
     def _commit_and_read(self, snapshot: EditorSnapshot, work: Path, sidecar: Path | None, backup: BackupRef,
-                         native_plan=None, after_verified=None) -> EditorSnapshot:
-        if (native_plan is None or not native_plan.changed) and after_verified is None:
+                         native_plan=None) -> EditorSnapshot:
+        if native_plan is None or not native_plan.changed:
             return self._commit_pair_and_read(snapshot, work, sidecar, backup)
-        # Keep the original pair through native verification and the DPI commit.
+        # Keep a second recovery pair until the native context's final
+        # verification has completed, including its __exit__ postcondition.
         target = snapshot.identity.path
         recovery = Path(tempfile.mkdtemp(prefix=target.name + '.cim2mod.runtime-pair.', dir=target.parent))
         old_dll, old_sidecar = recovery / 'original.dll', recovery / 'original.json'
@@ -542,14 +412,8 @@ class EditorService:
         keep = False
         try:
             try:
-                if native_plan is not None and native_plan.changed:
-                    context = (native_plan.commit_context() if after_verified is None else
-                               native_plan.commit_context(after_verified=after_verified))
-                    with context:
-                        result = self._commit_pair_and_read(snapshot, work, sidecar, backup)
-                else:
+                with native_plan.commit_context():
                     result = self._commit_pair_and_read(snapshot, work, sidecar, backup)
-                    after_verified()
                 return result
             except Exception as error:
                 unknown = getattr(error, 'file_state', None) == 'unknown'
@@ -625,76 +489,11 @@ class EditorService:
                 sidecar = _sidecar(work) if backup.sidecar_backup_path is not None else None
                 if sidecar is not None:
                     shutil.copy2(backup.sidecar_backup_path, sidecar)
-                staged = self.inspect(work)
+                self.inspect(work)
                 self._check_identity(snapshot.identity)
-                result, _ = self._commit_player_dpi(snapshot, work, sidecar, backup, native_plan,
-                                                     bool(staged.values.get('hidpi.enabled')))
+                result = self._commit_and_read(snapshot, work, sidecar, backup, native_plan=native_plan)
                 return SaveResult(result, SaveScope.ALL_CHANGES, True, backup)
         except OperationError:
             raise
         except Exception as exc:
             raise self._error('restore_failed', exc, getattr(exc, 'file_state', 'unchanged'), backup) from exc
-
-    def repair(self, path: Path) -> SaveResult:
-        path = Path(path).resolve()
-        try:
-            identity = _identity(path)
-            config = _sidecar(path)
-            if not config.is_file():
-                raise ValueError('找不到上次保存的配置文件，无法恢复原有设置。')
-            meta = json.loads(config.read_text(encoding='utf-8'))
-            if not isinstance(meta, dict) or meta.get('base_sha256') != EXPECTED_ASSEMBLY_SHA256:
-                raise ValueError('上次保存的配置与此游戏版本不匹配。')
-            previous = meta.get('editor_settings')
-            if not isinstance(previous, dict):
-                previous = self._inspect(path, recover_timetable=True).values
-            pristine = self.backup_root / f'{path.name}.{EXPECTED_ASSEMBLY_SHA256[:16]}.bak'
-            backup = self.find_backup(identity)
-            if backup is not None and backup.dll_sha256 == EXPECTED_ASSEMBLY_SHA256:
-                pristine = backup.backup_path
-            if not pristine.is_file() or file_storage.sha256(pristine) != EXPECTED_ASSEMBLY_SHA256:
-                raise ValueError('找不到可用于重建的原版 DLL 备份，已保留当前文件和配置。')
-            with _staging_directory(path, '.cim2mod.repair.') as folder:
-                work = folder / path.name
-                shutil.copy2(pristine, work)
-                clean = self.inspect(work)
-                raw = {key: format_value(key, previous[key]) for key in FIELDS if key in previous
-                       and key != 'simulation.x64_enabled' and previous[key] is not None}
-                changes = validate_draft(clean, raw, True, SaveScope.ALL_CHANGES)
-                if not isinstance(changes, ValidatedChanges):
-                    raise ValueError('上次保存的设置无法恢复：' + changes[0].message)
-                wanted = {key: previous[key] for key in RECOVERY_SETTINGS if previous.get(key) is not None
-                          and key != 'simulation.x64_enabled'}
-                daily_enabled = wanted.get('daily.enabled', bool(meta.get('plan_schedule', {}).get('enabled')))
-                dirty = set(changes.dirty_keys)
-                if daily_enabled:
-                    dirty.add('daily.enabled')
-                self._apply(work, changes.values, frozenset(dirty), daily_enabled)
-                staged = self.inspect(work)
-                for key, value in wanted.items():
-                    if value != staged.values.get(key):
-                        label = FIELDS[key].label if key in FIELDS else '日常活动计划'
-                        raise ValueError('修复暂存文件的设置未通过验证：' + label)
-                _remember_editor_settings(work, dict(staged.values, **{
-                    'simulation.x64_enabled': self._runtime_manager(path).inspect()}))
-                self._check_identity(identity)
-                # Keep the exact pre-repair pair separately from the clean baseline.
-                recovery_root = self.backup_root / 'before-repair'
-                recovery_root.mkdir(parents=True, exist_ok=True)
-                recovery = Path(tempfile.mkdtemp(prefix='assembly-', dir=recovery_root)) / path.name
-                shutil.copy2(path, recovery)
-                shutil.copy2(config, _sidecar(recovery))
-                if (file_storage.sha256(recovery) != identity.dll_sha256 or
-                        file_storage.sha256(_sidecar(recovery)) != identity.sidecar_sha256):
-                    raise OperationError('external_change', '游戏文件或配置已被外部改动。')
-                self._check_identity(identity)
-                original = EditorSnapshot(identity, previous, meta, 'recovery')
-                reference = BackupRef(path, recovery, _sidecar(recovery), None, identity.dll_sha256)
-                repaired = self._commit_pair_and_read(original, work, _sidecar(work), reference)
-                return SaveResult(repaired, SaveScope.ALL_CHANGES, True, reference)
-        except OperationError as error:
-            if error.code != 'inspect_failed':
-                raise
-            raise self._error('repair_failed', RuntimeError('未能完整读取上一轮保存的配置：' + error.message)) from error
-        except Exception as error:
-            raise self._error('repair_failed', error, getattr(error, 'file_state', 'unchanged')) from error

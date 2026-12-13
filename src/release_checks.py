@@ -7,9 +7,7 @@ import sys
 from validation_manifest import require_successful_validation
 
 ROOT = Path(__file__).resolve().parents[1]
-EXE_NAME = 'Cimod.exe'
-FILES = {EXE_NAME, 'README.md', 'VERSION.json'}
-LEGACY_FILES = {'CIM2_Modifier.exe', 'README.md', 'VERSION.json'}
+FILES = {'CIM2_Modifier.exe', 'README.md', 'VERSION.json'}
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -23,16 +21,14 @@ def source_state():
         raise ValueError('Commit all source changes before building or publishing')
     return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT).decode().strip()
 
-def package(path, allow_legacy=False):
-    contents = {p.name for p in path.iterdir()}
-    expected = LEGACY_FILES if allow_legacy and contents == LEGACY_FILES else FILES
-    if contents != expected:
+def package(path):
+    if {p.name for p in path.iterdir()} != FILES:
         raise ValueError('Package must contain exactly EXE, README.md and VERSION.json')
     record = read(path / 'VERSION.json')
     for name, value in record['sha256'].items():
-        if name not in expected - {'VERSION.json'} or digest(path / name) != value:
+        if name not in FILES - {'VERSION.json'} or digest(path / name) != value:
             raise ValueError('Package hash mismatch')
-    if set(record['sha256']) != expected - {'VERSION.json'}:
+    if set(record['sha256']) != FILES - {'VERSION.json'}:
         raise ValueError('Incomplete package hashes')
     return record
 
@@ -61,7 +57,7 @@ def prepare(candidate):
     record = {'version': version, 'patch_version': 12, 'source_commit': commit,
               'sha256': {n: digest(p / n) for n in FILES - {'VERSION.json'}}}
     (p / 'VERSION.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
-    evidence = {'source_commit': commit, 'exe_sha256': record['sha256'][EXE_NAME],
+    evidence = {'source_commit': commit, 'exe_sha256': record['sha256']['CIM2_Modifier.exe'],
                 'results': results, 'packaged_smoke': smoke, 'arrival_runtime': arrival, 'independent_transit': independent,
                 'limitations': 'In-game evidence required before publication; multiplayer not tested.'}
     (candidate / 'validation.json').write_text(json.dumps(evidence, indent=2) + '\n', encoding='utf-8')
@@ -72,7 +68,7 @@ def verify(candidate, require_game=False):
     evidence = read(candidate / 'validation.json')
     if record['source_commit'] != source_state() or record['version'] != (ROOT / 'VERSION').read_text().strip():
         raise ValueError('Candidate source/version does not match current HEAD')
-    if evidence['source_commit'] != record['source_commit'] or evidence['exe_sha256'] != record['sha256'][EXE_NAME]:
+    if evidence['source_commit'] != record['source_commit'] or evidence['exe_sha256'] != record['sha256']['CIM2_Modifier.exe']:
         raise ValueError('Validation does not describe this package')
     if (evidence.get('arrival_runtime', {}).get('ok') is not True or
             evidence['arrival_runtime'].get('dll_sha256', '').upper() != evidence['packaged_smoke'].get('modified_sha256', '').upper()):
@@ -118,6 +114,5 @@ def verify(candidate, require_game=False):
 if __name__ == '__main__':
     mode, path = sys.argv[1], Path(sys.argv[2]).resolve()
     if mode == 'verify': verify(path, require_game=True)
-    elif mode == 'previous-package': package(path, allow_legacy=True)
     else: {'prepare': prepare, 'package': package}[mode](path)
     print(mode, 'verified:', path)

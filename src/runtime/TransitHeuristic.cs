@@ -45,14 +45,12 @@ public static partial class CIM2ArrivalMargin {
     if(duration>=0)ride=SearchWeight(work.Action,node,TimedWorkProxy(work,duration));
    }
    ulong basis=SearchAdd(label.Cost,ride),changedBasis=SearchAdd(basis,work.Action.m_groupPenalty);
-   int walkRow=CIM2WalkTiming.Row(work.WalkHandle,node);
    for(int i=0;node.m_connectedFrom!=null && i<node.m_connectedFrom.Length;i++){
     var from=node.m_connectedFrom[i] as TransportPathSegment;if(from==null)continue;
     var previous=work.Potentials[from];if(previous!=null && previous.Settled)continue;
-    ulong prefix=from.m_line==node.m_line && from.m_stopIndex+1==node.m_stopIndex?basis:changedBasis;
+    ulong prefix=from.m_groupObject!=node.m_groupObject?changedBasis:basis;
     if(previous!=null && previous.Cost<=prefix)continue;
-    uint length=CIM2WalkTiming.From(work.WalkHandle,walkRow,i);if(length==uint.MaxValue)continue;
-    ulong walk=TimedWalkCost(work,length);
+    ulong walk=TimedWalkCost(work,node.GetConnectionLengthFrom(i));
     ulong cost=SearchAdd(prefix,walk);
     if(previous==null){
      if(work.Potentials.Count>=MaxTimedLabels){work.PotentialLimited=true;work.PotentialOmitted=true;break;}

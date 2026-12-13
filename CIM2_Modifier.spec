@@ -25,7 +25,7 @@ if runtime_hash is not None:
 hiddenimports = collect_submodules("dncil") + collect_submodules("dnfile") + ['clr', 'pythonnet']
 
 a = Analysis(
-    [str(root / "Cimod.py")],
+    [str(root / "CIM2_Modifier.py")],
     pathex=[str(root / "src")],
     binaries=[],
     datas=[(cecil_dll, "data/Mono.Cecil/lib/net40"), (str(root / "VERSION"), ".")]
@@ -87,5 +87,5 @@ exe = EXE(
     console=False,
     disable_windowed_traceback=False,
     icon=str(branding / 'modifier.ico'),
-    manifest='<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"><assemblyIdentity version="1.0.0.0" processorArchitecture="*" name="Cimod" type="win32"/><application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings><dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness><longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware></windowsSettings></application></assembly>',
+    manifest='<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"><assemblyIdentity version="1.0.0.0" processorArchitecture="*" name="CIM2.Modifier" type="win32"/><application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings><dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness><longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware></windowsSettings></application></assembly>',
 )

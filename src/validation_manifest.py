@@ -2,17 +2,6 @@
 from collections.abc import Mapping
 
 TESTS = (
-    'test_bus_service_calendar.py',
-    'test_bus_timetable_native_ui.py',
-    'test_bus_timetable_templates.py',
-    'test_bus_timetable_patch.py',
-    'test_bus_timetable_editor.py',
-    'test_bus_component_coexistence.py',
-    'test_bus_routing_integration.py',
-    'test_hidpi_affine_watch.py',
-    'test_hidpi_camera_registry.py',
-    'test_hidpi_node_locale.py',
-    'test_hidpi_glyph_cache.py',
     'test_hidpi_bounds.py',
     'test_hidpi_original_bounds.py',
     'test_hidpi_monitor.py',
@@ -23,11 +12,9 @@ TESTS = (
     'test_hidpi_ink.py',
     'test_hidpi_hud.py',
     'test_hidpi_order.py',
-    'test_hidpi_geometry.py',
     'test_hidpi_patch.py',
     'test_hidpi_ui.py',
     'test_hidpi_editor.py',
-    'test_player_dpi.py',
     'test_hidpi_upgrade.py',
     'test_hidpi_v027_upgrade.py',
     'test_audio_resampler.py',
@@ -58,7 +45,6 @@ TESTS = (
     'test_arrival_disabled.py',
     'test_upgrade_v8.py',
     'test_transit_independent.py',
-    'test_transit_candidate_range.py',
     'test_ui_mesh_capacity.py',
     'test_object_display_runtime.py',
     'test_object_display_patch.py',
@@ -163,7 +149,6 @@ TESTS = (
     'test_stage_independence_stage_first.py',
     'test_transit_independent_daily.py',
     'test_transit_independent_extended.py',
-    'test_transit_settings_upgrade.py',
     'test_ui_autosave_file_failure.py',
     'test_ui_autosave_file_legacy.py',
     'test_ui_fix_save_daily.py',
@@ -179,9 +164,6 @@ TESTS = (
     'test_hidpi_window.py',
     'test_hidpi_directwrite.py',
     'test_hidpi_draw.py',
-    'test_hidpi_watch_lifecycle.py',
-    'test_hidpi_label_identity.py',
-    'test_hidpi_scale_dirty.py',
     'test_hidpi_reference_cache.py',
     'test_hidpi_memory.py',
     'test_hidpi_pacing.py',
@@ -201,9 +183,6 @@ TESTS = (
     'test_stage_v2_upgrade.py',
     'test_stage_saved_plan_hook.py',
     'test_arrival_stage_upgrade.py',
-    'test_walk_timing_runtime.py',  # Installed CLR helper, native game fixture and UnityEngine.
-    'test_access_walk_patch.py',  # Endpoint attachment and verified released-helper migration.
-    'test_access_walk_runtime.py',  # Installed endpoint timing, wake and native-lease lifecycle.
 )
 
 

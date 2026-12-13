@@ -429,7 +429,7 @@ class NativeRuntimePlan:
         self.previous_state=None;self._used=False
 
     @contextmanager
-    def commit_context(self, *, after_verified=None):
+    def commit_context(self):
         if self._used:raise NativeRuntimeError('运行时事务不能重复执行。')
         self._used=True
         if not self.changed:
@@ -449,7 +449,6 @@ class NativeRuntimePlan:
             if not manager._matches(manager._observe(paths),self._desired):raise NativeRuntimeError('运行时文件写入复读失败。')
             yield self
             if not manager._matches(manager._observe(paths),self._desired) or manager.inspect()!=self.expected_enabled:raise NativeRuntimeError('运行时事务完成校验失败。')
-            if after_verified is not None: after_verified()
         except BaseException as error:
             try:
                 if applied:

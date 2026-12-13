@@ -51,7 +51,6 @@ public static partial class CIM2ArrivalMargin {
  }
  static bool TimingReady(LineData line,int index){
   if(line==null || line.m_stops==null || index<0 || index>=line.m_stops.Length)return false;
-  if(BusHasRoutingSchedule(line))return BusContinuationAllowed(line,index,index) && line.m_stops[index]!=null && line.m_stops[index].m_timeOffset>=0;
   for(int i=index==0?0:1;i<=index;i++){
    var stop=line.m_stops[i];if(stop==null || stop.m_timeOffset<0 || ((i<index || index==0) && stop.m_pathDirty))return false;
   }
@@ -59,32 +58,18 @@ public static partial class CIM2ArrivalMargin {
   for(int i=1;i<index;i++)if(line.m_stops[i].m_stop==null || line.m_stops[i].m_stop.CanStopHere())return false;
   return true;
  }
-// Stage runs on the simulation thread. This call has already proved the
+#if STAGE_TIMING
+ // Stage runs on the simulation thread. This call has already proved the
  // current stop ready within the same Forecast; a positive next offset needs
  // only its new record and the current stop's formerly exempt dirty bit.
  static bool TimingNextReady(LineData line,int index){
   int next=index+1;
-#if STAGE_TIMING
   if(index>0 && next>0 && next<line.m_stops.Length && line.m_stops[next]!=null && line.m_stops[next].m_timeOffset>0)
    return !line.m_stops[index].m_pathDirty;
-#else
-  if(BusHasRoutingSchedule(line) && line.m_stops[index].m_pathDirty)return false;
-#endif
   return TimingReady(line,next);
  }
- static bool PassengerSegmentAllowed(TransportPathSegment node){
-  return node!=null && BusContinuationAllowed(node.m_line,node.m_stopIndex,node.m_stopIndex+1);
- }
- static bool PassengerTransitionAllowed(TransportPathSegment from,TransportPathSegment to){
-  // Only adjacent segments represent staying on the same vehicle. A walk to
-  // an opposing passenger platform is a transfer and gets a new boarding.
-  if(from!=null && to!=null && from.m_line==to.m_line && from.m_stopIndex+1==to.m_stopIndex)
-   return BusContinuationAllowed(from.m_line,from.m_stopIndex,to.m_stopIndex);
-  return (from==null || BusPassengerStopAllowed(from.m_line,from.m_stopIndex+1)) &&
-         (to==null || BusPassengerStopAllowed(to.m_line,to.m_stopIndex));
- }
+#endif
  static long TimingBoard(LineData line,int index,long arrival,bool service,int gap,int buffer){
-  long busBoard;if(BusTryNextBoard(line,index,arrival,service?gap:-1,buffer,out busBoard))return busBoard;
 #if !STAGE_TIMING
   if(service)return NextBoard(line,index,arrival,gap,buffer);
 #endif
@@ -140,10 +125,9 @@ public static partial class CIM2ArrivalMargin {
 #endif
   if(path==null || start<0 || start>=path.Length || count<0 || start+count>path.Length || state==null)return -1;
   if(count>0 && (replacement==null || replacement.m_stops==null || index<0 || index+count>=replacement.m_stops.Length))return -1;
-  long time=initial;TransportPathSegment previous=null;object walkHandle=CIM2WalkTiming.GameWalkHandle(state);
+  long time=initial;TransportPathSegment previous=null;
   for(int p=start;p<path.Length;p++){
    var node=TimingNode(path,start,count,replacement,index,p) as TransportPathSegment;
-   if(node==null || !PassengerSegmentAllowed(node) || !PassengerTransitionAllowed(previous,node))return -1;
 #if STAGE_TIMING
    if(node==null)return -1;
    bool continuing=previous!=null && previous.m_line==node.m_line && previous.m_stopIndex+1==node.m_stopIndex;
@@ -154,14 +138,14 @@ public static partial class CIM2ArrivalMargin {
 #endif
    if(previous!=null && !continuing){
     bool linked=false;long walk=0;
-    linked=CIM2WalkTiming.TryGetDirectedTransferWalk(walkHandle,previous,node,out walk)==1;
+    if(node.m_connectedFrom!=null)for(int j=0;j<node.m_connectedFrom.Length;j++)if(node.m_connectedFrom[j]==previous){linked=true;walk=node.GetConnectionLengthFrom(j)/2;break;}
 #if STAGE_TIMING
+    // A splice preserves the physical transfer point even when its equivalent
+    // line has no redundant serialized zero-walk edge to the same platform.
     int end=previous.m_stopIndex+1;
-    if(!linked && end<previous.m_line.m_stops.Length){
-     var stop=previous.m_line.m_stops[end].m_stop;
-     if(stop!=null && stop==node.m_line.m_stops[node.m_stopIndex].m_stop && stop.CanStopHere())
-      linked=CIM2WalkTiming.TryGetPlatformWalk(walkHandle,stop,state,out walk)==1;
-    }
+    if(!linked && end<previous.m_line.m_stops.Length && previous.m_line.m_stops[end].m_stop!=null &&
+       previous.m_line.m_stops[end].m_stop==node.m_line.m_stops[node.m_stopIndex].m_stop &&
+       previous.m_line.m_stops[end].m_stop.CanStopHere())linked=true;
     // Only a matched replacement prefix can inherit the planned walk at
     // its first unchanged segment. Nearby alighting evaluates its own walk.
     if(!linked && count>0 && p==start+count)
@@ -194,10 +178,10 @@ public static partial class CIM2ArrivalMargin {
    if(!TimingNextReady(node.m_line,node.m_stopIndex))return StageTimeUnknown;
    if(!TimingAdd(ref time,node.m_line.m_stops[next].m_timeOffset-node.m_line.m_stops[node.m_stopIndex].m_timeOffset))return -1;
 #else
-   if(!TimingNextReady(node.m_line,node.m_stopIndex) || !TimingAdd(ref time,node.m_line.m_stops[next].m_timeOffset-node.m_line.m_stops[node.m_stopIndex].m_timeOffset))return -1;
+   if(!TimingReady(node.m_line,next) || !TimingAdd(ref time,node.m_line.m_stops[next].m_timeOffset-node.m_line.m_stops[node.m_stopIndex].m_timeOffset))return -1;
 #endif
    previous=node;
   }
-  return PassengerTransitionAllowed(previous,null)?time:-1;
+  return time;
  }
 }

@@ -1,54 +1,44 @@
 """Shared native transit patch, independent of daily-plan generation."""
 
-TRANSIT_SERVICE_KEYS = ('transit_service_enabled', 'transit_service_gap_minutes',
-                        'transit_first_departure_buffer_minutes')
+def ensure_routing_runtime(module, enabled):
+    """On a Stage save, bootstrap the runtime or upgrade older installations."""
+    from arrival_patch import routing_runtime_version, _refresh_released_routing
+    version=routing_runtime_version(module)
+    if version=='current':return False
+    if version=='0.2.7':return _refresh_released_routing(module)
+    if not enabled:return False
+    arrival=module.GetType('CIM2ArrivalMargin')
 
-
-def installed_transit_settings(module):
-    """Return settings present in the executable, without supplying defaults."""
-    from model_settings import MAX_LINES_HELPER_NAME, TRANSIT_CANDIDATE_HELPER_NAME
-    result = {}
-    arrival = module.GetType('CIM2ArrivalMargin')
-    manager = module.GetType('PathManager')
+    from model_settings import (MAX_LINES_HELPER_NAME, TRANSIT_CANDIDATE_HELPER_NAME,
+                                TRANSIT_FIRST_DEPARTURE_BUFFER_DEFAULT, TRANSIT_SERVICE_GAP_DEFAULT)
+    maximum, strength = 0, 256
+    service, gap, buffer = False, TRANSIT_SERVICE_GAP_DEFAULT, TRANSIT_FIRST_DEPARTURE_BUFFER_DEFAULT
+    manager = next(t for t in module.Types if str(t.Name) == 'PathManager')
     action = next(t for t in manager.NestedTypes if str(t.Name) == 'PathFindAction')
     execute = next(m for m in action.Methods if str(m.Name) == 'Execute')
     guards = {str(i.Operand.Name): i for i in execute.Body.Instructions
               if str(i.OpCode) == 'call' and str(getattr(i.Operand.DeclaringType, 'FullName', '')) == str(action.FullName)}
     maximum_call = guards.get(MAX_LINES_HELPER_NAME)
     if maximum_call is not None:
-        result['max_lines'] = int(maximum_call.Previous.Operand)
+        maximum = int(maximum_call.Previous.Operand)
     if arrival is not None:
         search_limit = next((m for m in arrival.Methods if str(m.Name) == 'SearchLimit'), None)
         if search_limit is not None:
-            result['transit_search_strength'] = int(search_limit.Body.Instructions[0].Operand)
+            strength = int(search_limit.Body.Instructions[0].Operand)
     if any(str(i.Operand) == 'CIM2_PREFLIGHT_BEGIN' for i in execute.Body.Instructions):
         from stage_legacy_reader import _service
-        result.update(zip(TRANSIT_SERVICE_KEYS, _service(module)))
+        service, gap, buffer = _service(module)
     else:
         # Older transit guards held these settings before Arrival added preflight.
         service_call = guards.get(TRANSIT_CANDIDATE_HELPER_NAME + 'Segment') or guards.get(TRANSIT_CANDIDATE_HELPER_NAME)
         if service_call is not None:
             flag, gap, buffer = (int(i.Operand) for i in (service_call.Previous.Previous.Previous,
                                                          service_call.Previous.Previous, service_call.Previous))
-            result.update(zip(TRANSIT_SERVICE_KEYS, (bool(flag), gap, buffer)))
-    return result
+            service = bool(flag)
 
-
-def ensure_routing_runtime(module, enabled):
-    """On a Stage save, bootstrap the runtime or upgrade older installations."""
-    from arrival_patch import routing_runtime_version, _refresh_released_routing
-    version=routing_runtime_version(module)
-    if version=='current':return False
-    if version in ('0.2.7','0.2.8','0.2.9','boarding','selection','0.3.2','access-v3','access-v4','access-v4-cohort','0.3.3'):return _refresh_released_routing(module, version)
-    if not enabled:return False
-
-    from model_settings import TRANSIT_FIRST_DEPARTURE_BUFFER_DEFAULT, TRANSIT_SERVICE_GAP_DEFAULT
     from transit_budget import configure_search_strength
-    saved = installed_transit_settings(module)
-    install_transit_guards(module, saved.get('max_lines', 0), saved.get('transit_service_enabled', False),
-                           saved.get('transit_service_gap_minutes', TRANSIT_SERVICE_GAP_DEFAULT),
-                           saved.get('transit_first_departure_buffer_minutes', TRANSIT_FIRST_DEPARTURE_BUFFER_DEFAULT))
-    configure_search_strength(module, saved.get('transit_search_strength', 256))
+    install_transit_guards(module, maximum, service, gap, buffer)
+    configure_search_strength(module, strength)
     return True
 
 
@@ -58,10 +48,6 @@ def install_transit_guards(module, max_lines, transit_service_enabled,
     # before changing any native guard, even when the caller bypasses Stage.
     from arrival_patch import routing_runtime_version
     routing_runtime_version(module)
-    from transit_budget import candidate_percent,configure_candidate_percent
-    existing_owner=module.GetType('CIM2ArrivalMargin')
-    has_range=existing_owner is not None and any(str(m.Name)=='RoutingCandidatePercent' for m in existing_owner.Methods)
-    saved_range=candidate_percent(module) if has_range else None
     from Mono.Cecil import MethodAttributes, MethodDefinition, ParameterDefinition, ParameterAttributes
     from Mono.Cecil.Cil import Instruction, OpCodes, VariableDefinition
     from System import Int32, Int64
@@ -382,6 +368,3 @@ def install_transit_guards(module, max_lines, transit_service_enabled,
     from arrival_patch import _install_arrival_margin
     _install_arrival_margin(module, transit_service_enabled, transit_service_gap_minutes,
                            transit_first_departure_buffer_minutes, max_lines, refresh=False)
-    owner=module.GetType('CIM2ArrivalMargin')
-    if any(str(m.Name)=='RoutingCandidatePercent' for m in owner.Methods):
-        configure_candidate_percent(module,saved_range)

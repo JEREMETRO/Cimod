@@ -31,7 +31,7 @@ public static partial class CIM2HiDpiV1
     internal static Material HiDpiFontMaterial;
     internal static FontLabelUse[] HiDpiFontLabels=new FontLabelUse[128];
     internal static int HiDpiFontLabelCount;
-    internal static System.Collections.Hashtable HiDpiFontLabelIndex=new System.Collections.Hashtable(FontLabelIdentityComparer.Instance);
+    internal static System.Collections.Hashtable HiDpiFontLabelIndex=new System.Collections.Hashtable();
     internal static UILabel HiDpiFontCurrentLabel;
     internal static bool HiDpiFontDisabled;
     internal static bool HiDpiFontDirty;
@@ -50,7 +50,7 @@ public static partial class CIM2HiDpiV1
     public static string FontStatus()
     {
         return "family="+HiDpiFontFamily+" labels="+HiDpiFontLabelCount+" prints="+HiDpiFontPrinted+
-            " rebuilds="+HiDpiFontVersion+" missing="+HiDpiFontMissing+" firstMissing="+HiDpiFontFirstMissing+
+            " rebuilds="+HiDpiFontVersion+" drawMasks="+HiDpiDrawMaskCount+" missing="+HiDpiFontMissing+" firstMissing="+HiDpiFontFirstMissing+
             " inkFonts="+HiDpiFontInk.Count+" calibratedFonts="+HiDpiFontScales.Count+" disabled="+HiDpiFontDisabled+" error="+HiDpiFontError+" runs="+HiDpiOrderedRuns.Count+" orderBuilds="+HiDpiOrderBuilds+
             " flowFits="+HiDpiFontFlowFits+" flowMinimum="+HiDpiFontFlowMinimum.ToString("0.000",System.Globalization.CultureInfo.InvariantCulture)+" flowTightest="+HiDpiFontFlowTightest+FontDrawStatus()+GlyphStatus()+HudStatus();
     }
@@ -163,26 +163,15 @@ public static partial class CIM2HiDpiV1
             float pixels=(float)Math.Sqrt((double)dx*dx+(double)dy*dy);
             if (pixels>0 && !Single.IsInfinity(pixels) && !Single.IsNaN(pixels)) return FontRasterSize(pixels);
         }
-        if(camera==null)FontDrawObserve(label,null,Vector3.zero);
         return FontRasterSize(source.size*Scale());
     }
 
     internal static FontLabelUse FontTrackLabel(UILabel label)
     {
-        FontLabelUse use=FontEnsureLabelTracked(label);
-        use.hud=FontKind(label.font)==2;
-        if(use.pixels<=0)
-        {
-            use.pixels=FontLabelPixels(label);
-            use.text=label.processedText;
-        }
-        return use;
-    }
-    internal static FontLabelUse FontEnsureLabelTracked(UILabel label)
-    {
-        FontLabelUse use=HiDpiFontLabelIndex[label] as FontLabelUse;
-        if(use!=null && System.Object.ReferenceEquals(use.label,label))return use;
-        return FontRegisterLabel(label,0,null);
+        FontLabelUse existing=HiDpiFontLabelIndex[label] as FontLabelUse;
+        if(existing!=null && System.Object.ReferenceEquals(existing.label,label))
+        {existing.hud=FontKind(label.font)==2;return existing;}
+        return FontRegisterLabel(label,FontLabelPixels(label),label.processedText);
     }
     internal static FontLabelUse FontRegisterLabel(UILabel label,int pixels,string text)
     {
@@ -309,13 +298,8 @@ public static partial class CIM2HiDpiV1
         {
             string text=label.processedText;
             int pixels=FontLabelPixelsMenu(label,source);
-            FontLabelUse use=HiDpiFontLabelIndex[label] as FontLabelUse;
-            if(use!=null && use.prepared && use.pixels!=pixels)
-            {
-                label.MarkAsChanged();
-                text=label.processedText;
-            }
             GlyphRequest(text,pixels);
+            FontLabelUse use=HiDpiFontLabelIndex[label] as FontLabelUse;
             if(use==null)use=FontRegisterLabel(label,pixels,text);
             use.text=text;use.pixels=pixels;use.preparedFont=source;
             use.prepared=true;use.layoutVersion=1;
@@ -374,7 +358,6 @@ public static partial class CIM2HiDpiV1
                 GlyphReset();
                 for (int i=0;i<HiDpiFontLabelCount;i++) HiDpiFontLabels[i].prepared=false;
             }
-            else if(!HiDpiFontDisabled)FontDrawApplyGrowth();
             if (!HiDpiFontScanned)
             {
                 HiDpiFontScanned=true;
@@ -388,56 +371,51 @@ public static partial class CIM2HiDpiV1
             UIFont readyFont=null;
             bool ready=false;
             bool warmFonts=HiDpiFontWarmPending;HiDpiFontWarmPending=false;
-            FontDrawBeginObservationBatch();
-            try
+            for (int i=HiDpiFontLabelCount-1;i>=0;i--)
             {
-                for (int i=HiDpiFontLabelCount-1;i>=0;i--)
+                FontLabelUse use=HiDpiFontLabels[i];
+                // Native font/text setters dirty the widget and OnFill updates
+                // this classification before drawing. Only dead HUD references
+                // need periodic pruning between those events.
+                if(use.hud && frame%120!=0)continue;
+                UILabel label=use.label;
+                if (label==null)
                 {
-                    FontLabelUse use=HiDpiFontLabels[i];
-                    // Native font/text setters dirty the widget and OnFill updates
-                    // this classification before drawing. Only dead HUD references
-                    // need periodic pruning between those events.
-                    if(use.hud && frame%120!=0)continue;
-                    UILabel label=use.label;
-                    if (label==null)
-                    {
-                        if(!System.Object.ReferenceEquals(use.label,null))HiDpiFontLabelIndex.Remove(use.label);
-                        FontForgetNativeLabel(label);
-                        HiDpiFontLabels[i]=HiDpiFontLabels[--HiDpiFontLabelCount];
-                        HiDpiFontLabels[HiDpiFontLabelCount]=null;
-                        continue;
-                    }
-                    // HUD OnFill prepares its current text before emitting glyphs.
-                    // Viewport/atlas changes already mark those widgets dirty.
-                    UIFont font=label.font;
-                    int kind=FontKind(font);
-                    use.hud=kind==2;
-                    if(use.hud)continue;
-                    if (!label.enabled || !label.gameObject.activeInHierarchy || font==null || label.visibleFlag!=1) continue;
-                    if(kind!=1)continue;
-                    // This loop is synchronous; assigning label materials does not
-                    // change the shared font. Check each consecutive font once.
-                    if(!System.Object.ReferenceEquals(font,readyFont))
-                    {readyFont=font;ready=FontReady(font);}
-                    ready=ready && !HiDpiFontDisabled;
-                    Material target=ready ? HiDpiFontMaterial : font.material;
-                    if (!(ready && FontOwnMaterial(label.material)) && label.material!=target) { label.material=target; label.MarkAsChanged();HiDpiLayoutRefreshPending=true; }
-                    if (!ready) continue;
-                    int pixels=FontLabelPixelsMenu(label,font);
-                    if(warmFonts)FontWarmSource(font,pixels);
-                    bool changed=pixels!=use.pixels || use.layoutVersion!=1;
-                    if (changed) { use.pixels=pixels;use.layoutVersion=1;label.MarkAsChanged();HiDpiLayoutRefreshPending=true; }
-                    string text=label.processedText;
-                    if (!use.prepared || changed || text!=use.text || !System.Object.ReferenceEquals(use.preparedFont,font))
-                    {
-                        use.text=text; use.prepared=true;use.preparedFont=font;
-                        // Atlas entries stay valid until reset, so stable labels need no
-                        // per-frame character requests or native rasterization.
-                        GlyphRequest(use.text,use.pixels);
-                    }
+                    if(!System.Object.ReferenceEquals(use.label,null))HiDpiFontLabelIndex.Remove(use.label);
+                    FontForgetNativeLabel(label);
+                    HiDpiFontLabels[i]=HiDpiFontLabels[--HiDpiFontLabelCount];
+                    HiDpiFontLabels[HiDpiFontLabelCount]=null;
+                    continue;
+                }
+                // HUD OnFill prepares its current text before emitting glyphs.
+                // Viewport/atlas changes already mark those widgets dirty.
+                UIFont font=label.font;
+                int kind=FontKind(font);
+                use.hud=kind==2;
+                if(use.hud)continue;
+                if (!label.enabled || !label.gameObject.activeInHierarchy || font==null || label.visibleFlag!=1) continue;
+                if(kind!=1)continue;
+                // This loop is synchronous; assigning label materials does not
+                // change the shared font. Check each consecutive font once.
+                if(!System.Object.ReferenceEquals(font,readyFont))
+                {readyFont=font;ready=FontReady(font);}
+                ready=ready && !HiDpiFontDisabled;
+                Material target=ready ? HiDpiFontMaterial : font.material;
+                if (!(ready && FontOwnMaterial(label.material)) && label.material!=target) { label.material=target; label.MarkAsChanged();HiDpiLayoutRefreshPending=true; }
+                if (!ready) continue;
+                int pixels=FontLabelPixelsMenu(label,font);
+                if(warmFonts)FontWarmSource(font,pixels);
+                bool changed=pixels!=use.pixels || use.layoutVersion!=1;
+                if (changed) { use.pixels=pixels;use.layoutVersion=1;label.MarkAsChanged();HiDpiLayoutRefreshPending=true; }
+                string text=label.processedText;
+                if (!use.prepared || changed || text!=use.text || !System.Object.ReferenceEquals(use.preparedFont,font))
+                {
+                    use.text=text; use.prepared=true;use.preparedFont=font;
+                    // Atlas entries stay valid until reset, so stable labels need no
+                    // per-frame character requests or native rasterization.
+                    GlyphRequest(use.text,use.pixels);
                 }
             }
-            finally { FontDrawEndObservationBatch(); }
             FontSyncTexture();
             if (HiDpiFontDirty)
             {

@@ -16,7 +16,7 @@ public static partial class CIM2HiDpiV1
         internal UIFont font;
         internal bool encoding;
     }
-    private static readonly Hashtable HiDpiLineTitles=new Hashtable(FontLabelIdentityComparer.Instance);
+    private static readonly Hashtable HiDpiLineTitles=new Hashtable();
 
     private static void LineTitleMove(Transform transform,float x,float y)
     {

@@ -145,14 +145,12 @@ public static partial class CIM2ArrivalMargin {
     long duration=view.Offsets[next]-view.Offsets[node.m_stopIndex];if(duration>=0)ride=SearchWeight(work.Action,node,TimedWorkProxy(work,duration));
    }
    ulong basis=SearchAdd(reverse.Costs[index],ride),changedBasis=SearchAdd(basis,work.Action.m_groupPenalty);
-   int walkRow=CIM2WalkTiming.Row(work.WalkHandle,node);
    var incoming=graph.Incoming[index];var positions=graph.Positions[index];
    for(int i=0;i<incoming.Length;i++){
     int from=incoming[i];bool exists=reverse.Has(from);if(exists && reverse.Settled[from])continue;
-    ulong prefix=graph.Nodes[from].m_line==node.m_line && graph.Nodes[from].m_stopIndex+1==node.m_stopIndex?basis:changedBasis;
+    ulong prefix=graph.Nodes[from].m_groupObject!=node.m_groupObject?changedBasis:basis;
     if(exists && reverse.Costs[from]<=prefix)continue;
-    uint length=CIM2WalkTiming.From(work.WalkHandle,walkRow,positions[i]);if(length==uint.MaxValue)continue;
-    ulong cost=SearchAdd(prefix,TimedWalkCost(work,length));
+    ulong cost=SearchAdd(prefix,TimedWalkCost(work,node.GetConnectionLengthFrom(positions[i])));
     if(!exists){if(reverse.Discovered>=MaxTimedLabels){work.PotentialLimited=true;work.PotentialOmitted=true;break;}reverse.Update(from,cost,index,SearchTie(0UL,graph.Nodes[from]));}
     else if(cost<reverse.Costs[from])reverse.Update(from,cost,index,reverse.Ties[from]);
    }

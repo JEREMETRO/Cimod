@@ -10,7 +10,7 @@ $env:TEMP = Join-Path $PSScriptRoot 'jobs/build-temp'
 $env:TMP = $env:TEMP
 New-Item -ItemType Directory -Force -Path $env:TEMP, $env:PYINSTALLER_CONFIG_DIR | Out-Null
 $version = (Get-Content -LiteralPath VERSION -Raw).Trim()
-if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid application version' }
+if ($version -notmatch '^\d+\.\d+\.\d+(?:\.\d+)?$') { throw 'Invalid application version' }
 $sourceChanges = git status --porcelain
 if ($LASTEXITCODE -ne 0 -or $sourceChanges) { throw 'Commit source before building' }
 $sourceCommit = (git rev-parse HEAD).Trim()

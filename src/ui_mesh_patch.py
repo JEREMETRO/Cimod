@@ -5,24 +5,12 @@ ORIGINAL_SET_SHA256='dfba865ea471d8280f4953524e6700033992730305ea50f513ba84c73a9
 HELPER='CIM2_NormalizeUIBuffersV1'
 PATCHED_SET_SHA256='cbdcbbbb58d6791af855a326747dfadf6a869e5d4f09eee8e38dfd8bd3fedb1b'
 PATCHED_HELPER_SHA256='44c2f03aafc0eccd4ae110f832ad54524078721dd01b95c647ed0a304ca18be9'
-HIDPI_BOUNDS='System.Void CIM2HiDpiV1::GeometryBoundsAlreadyUpdated(UnityEngine.Mesh)'
-
-
-def _hidpi_bounds_call(method):
-    calls=[i for i in method.Body.Instructions if str(i.Operand)==HIDPI_BOUNDS]
-    if len(calls)>1:raise RuntimeError('Duplicate HiDPI mesh bounds hooks')
-    if calls and str(calls[0].OpCode)!='call':raise RuntimeError('Invalid HiDPI mesh bounds call')
-    return calls[0] if calls else None
 
 def _fingerprint(method):
     instructions=list(method.Body.Instructions)
     def operand(value):
         return ['target',instructions.index(value)] if hasattr(value,'OpCode') else str(value)
-    # The separate HiDPI guard verifies this exact helper and its callers. Its
-    # bounds hook preserves all of this component's capacity edits.
-    return hashlib.sha256(json.dumps([('callvirt','System.Void UnityEngine.Mesh::RecalculateBounds()')
-        if str(i.Operand)==HIDPI_BOUNDS else (str(i.OpCode),operand(i.Operand))
-        for i in instructions],sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(json.dumps([(str(i.OpCode),operand(i.Operand)) for i in instructions],sort_keys=True).encode()).hexdigest()
 
 def _validate_helper_callers(module, method, helper):
     def walk(types):
@@ -46,17 +34,13 @@ def _valid_call_shape(method, has_this):
             and str(method.CallingConvention) == 'Default' and not method.HasGenericParameters
             and int(method.ImplAttributes) == 0)
 
-def install_ui_mesh_capacity(module, *, _inspect_only=False, _skip_hidpi_guard=False):
+def install_ui_mesh_capacity(module, *, _inspect_only=False):
     from System import Int32
     from Mono.Cecil import MethodDefinition,MethodAttributes,ParameterDefinition,TypeReference,MethodReference
     from Mono.Cecil.Cil import Instruction as I,OpCodes as O,VariableDefinition
     owner=next((t for t in module.Types if str(t.Name)=='UIDrawCall'),None)
     if owner is None:raise RuntimeError('Missing original UIDrawCall; UI stability patch was not applied')
     method=next(m for m in owner.Methods if str(m.Name)=='Set')
-    if _hidpi_bounds_call(method) is not None and not _skip_hidpi_guard:
-        from hidpi_patch import read_component_info
-        if not read_component_info(module)['enabled']:
-            raise RuntimeError('Unverified HiDPI mesh bounds hook')
     expected_types=['BetterList`1<UnityEngine.Vector3>','BetterList`1<UnityEngine.Vector3>',
                     'BetterList`1<UnityEngine.Vector4>','BetterList`1<UnityEngine.Vector2>','BetterList`1<UnityEngine.Color>']
     valid_shape=(_valid_call_shape(method, True) and

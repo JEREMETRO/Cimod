@@ -6,7 +6,7 @@ import uuid
 from PySide6.QtCore import Qt, Signal, QSignalBlocker
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QHBoxLayout, QLabel, QListWidget,
-    QMainWindow, QMenu, QPushButton, QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget, QLineEdit,
+    QMainWindow, QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget, QLineEdit,
 )
 from application.editor_session import EditorSession
 from application.settings_schema import EditorSnapshot, SaveScope
@@ -129,15 +129,6 @@ class ModifierWindow(QMainWindow):
         self.save_button.setProperty('class', 'primaryButton')
         self.save_button.clicked.connect(lambda: self.saveScopeRequested.emit('all_changes'))
         footer.addWidget(self.save_button)
-        self.save_options = QToolButton(self)
-        self.save_options.setObjectName('saveOptionsButton')
-        self.save_options.setText(copy.SAVE_OPTIONS)
-        self.save_options.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        save_menu = QMenu(self.save_options)
-        self.save_bus_action = save_menu.addAction(copy.BUS_TIMETABLE_FIX['confirm'])
-        self.save_bus_action.triggered.connect(lambda: self.saveScopeRequested.emit(SaveScope.BUS_TIMETABLE_FIX.value))
-        self.save_options.setMenu(save_menu)
-        footer.addWidget(self.save_options)
         layout.addLayout(footer)
         self.activate_page('preferences')
         self.path_label.textChanged.connect(lambda *_: self.refresh_state())
@@ -221,7 +212,7 @@ class ModifierWindow(QMainWindow):
         self.refresh_state(message)
 
     def _editing_is_locked(self) -> bool:
-        return self._closing or (self._pending is not None and self._pending['kind'] in ('inspect', 'restore', 'repair'))
+        return self._closing or (self._pending is not None and self._pending['kind'] in ('inspect', 'restore'))
 
     def refresh_state(self, message: str = '') -> None:
         valid = self.session is not None
@@ -233,13 +224,8 @@ class ModifierWindow(QMainWindow):
                                            'fixes.map_recovery_requires_upgrade',
                                            'fixes.object_display_requires_upgrade',
                                            'fixes.stage_transit_requires_upgrade',
-                                           'fixes.bus_timetable_requires_upgrade',
                                            'fixes.multiplayer_sync_requires_upgrade')))
         self.save_button.setEnabled(writable and not self._busy and save_available)
-        bus_dirty = valid and ('fixes.bus_timetable' in self.session.active_dirty_keys or
-                               self.session.snapshot.values.get('fixes.bus_timetable_requires_upgrade') is True)
-        self.save_options.setVisible(bus_dirty)
-        self.save_options.setEnabled(writable and not self._busy and bus_dirty)
         self.restore_button.setEnabled(writable and not self._busy and self._backup is not None)
         self.restore_button.setToolTip('' if self._backup is not None else copy.NO_BACKUP)
         self.select_button.setEnabled(not self._busy and not self._closing)
@@ -310,8 +296,7 @@ class ModifierWindow(QMainWindow):
             return False
         self._pending = {'id': request_id, 'kind': kind, 'generation': self._generation,
                          'target': target, 'session': self.session}
-        message = {'inspect': copy.READING, 'find_backup': '正在查找备份…', 'restore': '正在恢复备份…',
-                   'repair': '正在根据上次保存的配置修复游戏文件…'}.get(kind, copy.SAVING)
+        message = copy.READING if kind == 'inspect' else '正在查找备份…' if kind == 'find_backup' else '正在恢复备份…' if kind == 'restore' else copy.SAVING
         self.set_busy(True, message)
         return True
 
@@ -351,7 +336,7 @@ class ModifierWindow(QMainWindow):
         changes = self.session.validate(scope)
         if isinstance(changes, tuple):
             issue = changes[0]
-            page = 'preferences' if issue.key.startswith('weights.') else 'transit' if issue.key.startswith('transit.') or issue.key in ('fixes.stage_transit', 'fixes.bus_timetable') else 'repairs' if issue.key.startswith(('fixes.', 'autosave.')) else 'daily'
+            page = 'preferences' if issue.key.startswith('weights.') else 'transit' if issue.key.startswith('transit.') or issue.key == 'fixes.stage_transit' else 'repairs' if issue.key.startswith(('fixes.', 'autosave.')) else 'daily'
             self.activate_page(page)
             self._pages[page].focus_issue(issue)
             self.state_label.setText(copy.INVALID)
@@ -418,10 +403,6 @@ class ModifierWindow(QMainWindow):
         elif kind == 'restore':
             self.set_session(EditorSession(result.snapshot))
             self.refresh_state(copy.RESTORED)
-        elif kind == 'repair':
-            self.set_session(EditorSession(result.snapshot))
-            self.refresh_state('已按上次保存的设置修复游戏文件。')
-            self.state_label.setToolTip(str(result.backup.backup_path))
         action, self._after_save = self._after_save, None
         if self._deferred_action is not None:
             action, self._deferred_action = self._deferred_action, None
@@ -456,10 +437,6 @@ class ModifierWindow(QMainWindow):
         self._after_save = None
         self._deferred_action = None
         self._error_target = pending['target']
-        if pending['kind'] == 'inspect' and error.code == 'inspect_failed' and pending['target'] is not None:
-            from ui.operation_dialogs import confirm_file_repair
-            if confirm_file_repair(self, pending['target']) and self._submit('repair', (pending['target'],), pending['target']):
-                return
         if error.file_state == 'unknown' or error.code == 'external_change':
             self._identity_valid = False
             for page in self._pages.values():
