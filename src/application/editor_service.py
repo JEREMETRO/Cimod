@@ -93,6 +93,8 @@ def _staging_directory(target: Path, prefix: str):
 
 
 class EditorService:
+    from classic_repair import repair
+
     def __init__(self, backup_root: Path):
         self.backup_root = Path(backup_root)
 
@@ -110,7 +112,7 @@ class EditorService:
             try:
                 from application.simulation_context import prepare_inspection
                 from classic_bus import project
-                timetable = project(editor)
+                timetable, percent = project(editor)
                 simulation_enabled = prepare_inspection(editor)
                 from managed_inspection import runtime_inspection
                 with runtime_inspection(editor):
@@ -140,6 +142,7 @@ class EditorService:
                                    'fixes.object_display': editor.object_display_settings(),
                                    'fixes.map_recovery': editor.map_recovery_settings()})
                     values.update({f'daily.{key}': schedule[key] for key in PLAN_DEFAULTS})
+                    values['transit.candidate_percent'] = percent
                     values['fixes.bus_timetable'] = timetable
                     values['simulation.enabled'] = simulation_enabled
                     values['simulation.requires_upgrade'] = editor._simulation_requires_upgrade
@@ -269,12 +272,10 @@ class EditorService:
                     shutil.copy2(_sidecar(snapshot.identity.path), _sidecar(work))
                 apply_values = values if scope == SaveScope.ALL_CHANGES else dict(values, **{'autosave.requires_upgrade': False})
                 from classic_bus import stage
-                if snapshot.values['fixes.bus_timetable']:
-                    stage(work,False)
+                stage(work,snapshot.values['fixes.bus_timetable'])
                 if dirty - {'fixes.bus_timetable'}:
                     self._apply(work, apply_values, dirty, changes.include_daily_plan)
-                if values['fixes.bus_timetable']:
-                    stage(work,True)
+                stage(work,values['fixes.bus_timetable'],values['transit.candidate_percent'])
                 staged = self.inspect(work)
                 for key in dirty:
                     actual = native_plan.expected_enabled if key == 'simulation.x64_enabled' else staged.values.get(key)
@@ -291,6 +292,9 @@ class EditorService:
                 if ('simulation.enabled' in dirty and values.get('simulation.requires_upgrade') is True
                         and staged.values.get('simulation.requires_upgrade') is not False):
                     raise RuntimeError('修复安装校验失败。')
+                self._check_identity(snapshot.identity)
+                from classic_repair import remember
+                remember(work,dict(staged.values,**{'simulation.x64_enabled':native_plan.expected_enabled}))
                 self._check_identity(snapshot.identity)
                 committing = True
                 result = self._commit_and_read(snapshot, work, _sidecar(work) if _sidecar(work).exists() else None, backup,

@@ -1,5 +1,5 @@
 """Player-facing text. Additions and rewrites require the user's wording review."""
-APP_TITLE = 'Cimod 0.2.9.1'
+APP_TITLE = 'Cimod 0.2.9.2'
 APP_SUBTITLE = 'Cities in Motion 2 参数与修复工具'
 PAGES = {'preferences': '出行偏好', 'transit': '公交出行', 'daily': '日常活动', 'repairs': '游戏修复'}
 DAILY_GROUPS = ('时间安排', '活动生成', '活动组合')

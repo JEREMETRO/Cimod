@@ -21,6 +21,7 @@ PACING_PREVIEW_VERSION = 19
 NATURAL_PREVIEW_VERSION = 20
 NATURAL_BOUNDS_PREVIEW_VERSION = 21
 RELEASE_027_VERSION = 22
+RELEASE_028_QUICK_VERSION = 23
 SPECS = {
     ('UIRoot','Update'): ('Height',),
     ('UIOrthoCamera','Update'): ('Height',),
@@ -145,6 +146,9 @@ def _legacy_version(module, actual=None):
                                  IBM_PLEX_BASELINE_SHA256, IBM_PLEX_MIXED_LINES_SHA256)
     value = _snapshot(module) if actual is None else actual
     actual = _canonical(value)
+    from hidpi_legacy_v028_quick import SHA256 as RELEASE_028_QUICK_SHA256
+    if hashlib.sha256(actual.encode('ascii')).hexdigest()==RELEASE_028_QUICK_SHA256:
+        return RELEASE_028_QUICK_VERSION
     from hidpi_legacy_v027 import SHA256 as RELEASE_027_SHA256
     if hashlib.sha256(actual.encode('ascii')).hexdigest()==RELEASE_027_SHA256:
         return RELEASE_027_VERSION
@@ -257,7 +261,7 @@ def read_component_info(module):
     if _canonical(actual) != _canonical(expected) and not version:
         raise RuntimeError('Unknown HiDPI native/helper IL or metadata')
     font_hashes = {}
-    if enabled and version in (0, IBM_PLEX_OPTIONS_VERSION, IBM_PLEX_BASELINE_VERSION, IBM_PLEX_MIXED_LINES_VERSION, RELEASE_025_VERSION, REFRESH_PREVIEW_VERSION, WINDOW_FLASH_PREVIEW_VERSION, SETTINGS_PREVIEW_VERSION, RELEASE_026_VERSION, RELEASE_027_VERSION, WINDOW_TEXT_PREVIEW_VERSION, SURFACE_LOAD_PREVIEW_VERSION, PACING_PREVIEW_VERSION, NATURAL_PREVIEW_VERSION,NATURAL_BOUNDS_PREVIEW_VERSION):
+    if enabled and version in (0, IBM_PLEX_OPTIONS_VERSION, IBM_PLEX_BASELINE_VERSION, IBM_PLEX_MIXED_LINES_VERSION, RELEASE_025_VERSION, REFRESH_PREVIEW_VERSION, WINDOW_FLASH_PREVIEW_VERSION, SETTINGS_PREVIEW_VERSION, RELEASE_026_VERSION, RELEASE_027_VERSION, RELEASE_028_QUICK_VERSION, WINDOW_TEXT_PREVIEW_VERSION, SURFACE_LOAD_PREVIEW_VERSION, PACING_PREVIEW_VERSION, NATURAL_PREVIEW_VERSION,NATURAL_BOUNDS_PREVIEW_VERSION):
         from hidpi_runtime_blob import FONT_SHA256
         font_hashes = FONT_SHA256
     elif version == SOURCE_SANS_OPTIONS_VERSION:

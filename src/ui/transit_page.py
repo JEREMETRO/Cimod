@@ -23,6 +23,7 @@ class TransitPage(PageBase):
         self.add_field('transit.service_gap_minutes', advanced, '超过此发车间隔，划分为不同运营时段。单位：分钟。')
         self.add_field('transit.first_buffer_minutes', advanced, '允许提前到站等候首班或复班的时间。单位：分钟。')
         self.add_field('transit.search_strength', advanced)
+        self.add_field('transit.candidate_percent', advanced, '候选路线相对最优耗时、综合代价的偏差上限。默认10%。')
         self.add_field('transit.group_penalty', advanced)
         self.add_field('transit.time_multiplier', advanced)
         self.defaults_button = self.make_defaults_button('transit', self.advanced.content)
@@ -42,7 +43,7 @@ class TransitPage(PageBase):
         limit = valid and self.editors['transit.max_lines_enabled'].isChecked()
         service = valid and self.editors['transit.service_enabled'].isChecked()
         self.editors['transit.max_lines'].setEnabled(limit)
-        for key in ('transit.service_gap_minutes', 'transit.first_buffer_minutes', 'transit.search_strength'):
+        for key in ('transit.service_gap_minutes', 'transit.first_buffer_minutes', 'transit.search_strength', 'transit.candidate_percent'):
             self.editors[key].setEnabled(service)
 
         snapshot = self.session.snapshot if valid else None

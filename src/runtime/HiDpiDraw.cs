@@ -19,6 +19,7 @@ public static partial class CIM2HiDpiV1
     internal const int HiDpiDrawRasterLimit=1024,HiDpiDrawRasterByteLimit=4*1024*1024;
     internal static int HiDpiDrawRasterBytes,HiDpiDrawRasterCalls,HiDpiDrawRasterHits,HiDpiDrawRasterFailures,HiDpiDrawPackFailures;
     internal static bool HiDpiDrawUploadPending;
+    private static int HiDpiDrawPixelOriginMode;
     internal static int HiDpiDrawMaskCount;
     internal static int HiDpiDrawBoundsRejects,HiDpiDrawLabelsComplete,HiDpiDrawLabelsFallback;
     internal static string FontDrawStatus()
@@ -289,10 +290,18 @@ public static partial class CIM2HiDpiV1
         // Keep the complete mask inside its share of the row after pivot translation.
         if(!FontDrawAllowed(camera,transform,record,delta,left,bottom,right,top,local.z))
         {HiDpiDrawBoundsRejects++;return false;}
-        Vector3 newRT=transform.InverseTransformPoint(camera.ScreenToWorldPoint(new Vector3(right,top,lt.z)));
-        Vector3 newRB=transform.InverseTransformPoint(camera.ScreenToWorldPoint(new Vector3(right,bottom,lt.z)));
-        Vector3 newLB=transform.InverseTransformPoint(camera.ScreenToWorldPoint(new Vector3(left,bottom,lt.z)));
-        Vector3 newLT=transform.InverseTransformPoint(camera.ScreenToWorldPoint(new Vector3(left,top,lt.z)));
+        // D3D9 samples pixels at integer centers. Align atlas texel centers
+        // without changing the mask, layout bounds, advance or fractional phase.
+        if(HiDpiDrawPixelOriginMode==0)
+        {
+            string backend=SystemInfo.graphicsDeviceVersion;
+            HiDpiDrawPixelOriginMode=backend!=null && backend.StartsWith("Direct3D 9",StringComparison.OrdinalIgnoreCase)?1:2;
+        }
+        float pixelOrigin=HiDpiDrawPixelOriginMode==1?.5f:0f;
+        Vector3 newRT=transform.InverseTransformPoint(camera.ScreenToWorldPoint(new Vector3(right-pixelOrigin,top+pixelOrigin,lt.z)));
+        Vector3 newRB=transform.InverseTransformPoint(camera.ScreenToWorldPoint(new Vector3(right-pixelOrigin,bottom+pixelOrigin,lt.z)));
+        Vector3 newLB=transform.InverseTransformPoint(camera.ScreenToWorldPoint(new Vector3(left-pixelOrigin,bottom+pixelOrigin,lt.z)));
+        Vector3 newLT=transform.InverseTransformPoint(camera.ScreenToWorldPoint(new Vector3(left-pixelOrigin,top+pixelOrigin,lt.z)));
         if(!FontDrawPoint(newRT)||!FontDrawPoint(newRB)||!FontDrawPoint(newLB)||!FontDrawPoint(newLT))return false;
         if(entry==null)
         {
@@ -302,7 +311,7 @@ public static partial class CIM2HiDpiV1
         if(entry==null)return false;
         float u=(float)entry.x/HiDpiGlyphSide,v=(float)entry.y/HiDpiGlyphSide;
         float ur=(float)(entry.x+mask.width)/HiDpiGlyphSide,vt=(float)(entry.y+mask.height)/HiDpiGlyphSide;
-        // Integer screen rect => one atlas texel per final device pixel. The
+        // Backend-aligned screen rect => one atlas texel per device pixel. The
         // original color stream, layout metrics and pen advancement stay intact.
         // Native UpdateGeometry calls UIGeometry.ApplyOffset after OnFill.
         // Return pre-offset coordinates so that its unchanged addition lands
@@ -395,6 +404,7 @@ public static partial class CIM2HiDpiV1
         // Called as part of GlyphReset, which clears the shared atlas lookup
         // and all entry metadata; device masks can then reuse capacity.
         HiDpiDrawLabels.Clear();HiDpiDrawWatches.Clear();HiDpiDrawMaskCount=0;HiDpiDrawUploadPending=false;
+        HiDpiDrawPixelOriginMode=0;
         FontDrawClearRasters();
     }
     internal static void FontDrawClear()

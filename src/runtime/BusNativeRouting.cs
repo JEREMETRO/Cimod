@@ -28,6 +28,8 @@ namespace CIM2.Bus
         {
             TransportPathSegment first = from as TransportPathSegment;
             TransportPathSegment second = to as TransportPathSegment;
+            if (!BusDualDispatch.NeedsBoundaryCheck(first==null?null:first.m_line,second==null?null:second.m_line))
+                return true;
             if (!RideAllowed(first) || !RideAllowed(second))
                 return false;
             if (first != null && second != null && first.m_line == second.m_line)

@@ -212,7 +212,7 @@ class ModifierWindow(QMainWindow):
         self.refresh_state(message)
 
     def _editing_is_locked(self) -> bool:
-        return self._closing or (self._pending is not None and self._pending['kind'] in ('inspect', 'restore'))
+        return self._closing or (self._pending is not None and self._pending['kind'] in ('inspect', 'restore', 'repair'))
 
     def refresh_state(self, message: str = '') -> None:
         valid = self.session is not None
@@ -296,7 +296,7 @@ class ModifierWindow(QMainWindow):
             return False
         self._pending = {'id': request_id, 'kind': kind, 'generation': self._generation,
                          'target': target, 'session': self.session}
-        message = copy.READING if kind == 'inspect' else '正在查找备份…' if kind == 'find_backup' else '正在恢复备份…' if kind == 'restore' else copy.SAVING
+        message = '正在重建游戏补丁' if kind == 'repair' else copy.READING if kind == 'inspect' else '正在查找备份…' if kind == 'find_backup' else '正在恢复备份…' if kind == 'restore' else copy.SAVING
         self.set_busy(True, message)
         return True
 
@@ -400,6 +400,10 @@ class ModifierWindow(QMainWindow):
             for page in self._pages.values():
                 page.load_session(self.session)
             self.refresh_state(copy.SAVED if result.changed else '此项设置未改变。')
+        elif kind == 'repair':
+            self.set_session(EditorSession(result.snapshot))
+            self.refresh_state('修复完成。已保留原文件和配置。')
+            self.state_label.setToolTip(str(result.backup.backup_path))
         elif kind == 'restore':
             self.set_session(EditorSession(result.snapshot))
             self.refresh_state(copy.RESTORED)
@@ -437,6 +441,16 @@ class ModifierWindow(QMainWindow):
         self._after_save = None
         self._deferred_action = None
         self._error_target = pending['target']
+        target = pending['target']
+        if pending['kind']=='inspect' and error.code=='inspect_failed' and target and target.is_file():
+            from ui.operation_dialogs import confirm_file_repair
+            if confirm_file_repair(self,target) and self._submit('repair',(target,),target):
+                return
+        if pending['kind']=='repair' and error.code=='need_original':
+            original,_ = QFileDialog.getOpenFileName(self,'请选择 v1.6.3 原版 DLL 或原版备份',str(target.parent),
+                                                      '原版文件 (*.dll *.bak);;所有文件 (*)')
+            if original and self._submit('repair',(target,Path(original)),target):
+                return
         if error.file_state == 'unknown' or error.code == 'external_change':
             self._identity_valid = False
             for page in self._pages.values():

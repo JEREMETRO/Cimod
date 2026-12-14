@@ -92,6 +92,7 @@ FIELDS: dict[str, FieldSpec] = {}
 PARAMETER_SWITCHES = {
     'simulation.x64_enabled': 'simulation.enabled',
     'transit.max_lines': 'transit.max_lines_enabled',
+    'transit.candidate_percent': 'transit.service_enabled',
     'autosave.interval_minutes': 'autosave.quicksave_enabled',
     'autosave.auto_city': 'autosave.daily_enabled',
     'autosave.city_name': 'autosave.daily_enabled',
@@ -106,6 +107,7 @@ for key, label, lo, hi in (
     ('time_multiplier', '公交耗时比较系数', 0, 1000),
     ('service_gap_minutes', '停运间隔阈值', 1, 1440),
     ('first_buffer_minutes', '首班等待上限', 0, 1440), ('search_strength', '搜索强度', 1, 4096),
+    ('candidate_percent', '随机候选范围（%）', 0, 100),
 ):
     path = f'transit.{key}'
     FIELDS[path] = FieldSpec(path, label, minimum=lo, maximum=hi)
@@ -113,7 +115,7 @@ for key, label in (('transit.max_lines_enabled', '限制乘坐线路数'),
                    ('simulation.enabled', '模拟进程优化'),
                    ('simulation.x64_enabled', '64位运行'),
                    ('transit.service_enabled', '按运营时间选择公交'),
-                   ('fixes.stage_transit', '算路算法优化'), ('fixes.bus_timetable','新公交时刻表'),
+                   ('fixes.stage_transit', '算路算法优化'), ('fixes.bus_timetable','启用可自定义间隔、支持上下行的时刻表'),
                    ('fixes.multiplayer_sync', '多人线路同步修复'),
                    ('fixes.object_display', '对象显示修复'),
                    ('hidpi.enabled', '高分屏适配'),
@@ -282,7 +284,7 @@ def validate_draft(snapshot: EditorSnapshot, raw: dict[str, str | bool],
         dependent_keys.add('transit.max_lines')
     if 'transit.service_enabled' in dirty and values.get('transit.service_enabled'):
         dependent_keys.update(('transit.service_gap_minutes', 'transit.first_buffer_minutes',
-                               'transit.search_strength'))
+                               'transit.search_strength', 'transit.candidate_percent'))
     if daily_dirty:
         dependent_keys.update(key for key in values if key.startswith('daily.') and key in FIELDS)
         end = values.get('daily.pregen_end_minutes')

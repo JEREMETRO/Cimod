@@ -16,13 +16,14 @@ __all__ = [*_settings_exports, "AssemblyEditor", "RulesetEditor", "RULE_DEFAULTS
            "RULE_PRESETS", "patch_i32", "sha256", "backup", "restore", "packaged_smoke_test"]
 
 def main():
-    if len(sys.argv)==3 and sys.argv[1]=='--classic-test':
+    if len(sys.argv)==3 and sys.argv[1] in ('--classic-test','--classic-repair-test'):
         from classic_smoke import test_classic
         path=Path(sys.argv[2]).resolve()
         if 'test_workspace' not in path.parts:
             raise SystemExit(2)
         try:
-            result=test_classic(path)
+            from classic_repair_test import test_repair
+            result=test_repair(path) if sys.argv[1]=='--classic-repair-test' else test_classic(path)
         except Exception:
             import traceback
             result=dict(ok=False,error=traceback.format_exc())

@@ -22,11 +22,22 @@ namespace CIM2.Bus
             internal readonly Dictionary<LineData, Plan> ByLine;
             internal readonly Dictionary<DepotData, List<Plan>> ByDepot = new Dictionary<DepotData, List<Plan>>();
 
+            // A hit proves only registry membership. NativeOnly, stop contents,
+            // offsets and path dirtiness must still be read from the live objects.
+            internal readonly Plan[] Direct = new Plan[1024];
+            internal Plan Lookup(LineData line)
+            {
+                if(line==null)return null;
+                Plan p=Direct[line.m_objectID & 1023u];
+                if(p!=null && Object.ReferenceEquals(p.Line,line))return p;
+                return ByLine.TryGetValue(line,out p) ? p : null;
+            }
             internal PlanRegistry(Dictionary<LineData, Plan> byLine)
             {
                 ByLine = byLine;
                 foreach (Plan plan in byLine.Values)
                 {
+                    Direct[plan.Line.m_objectID & 1023u]=plan;
                     if (plan.Split < 0 || plan.Offline) continue;
                     AddDepot(plan.Main, plan);
                     AddDepot(plan.Secondary, plan);
@@ -88,8 +99,18 @@ namespace CIM2.Bus
         }
         static Plan FindRaw(LineData line)
         {
-            Plan plan;
-            return line != null && plans.TryGetValue(line,out plan) ? plan : null;
+            return ((PlanRegistry)Thread.VolatileRead(ref publishedPlans)).Lookup(line);
+        }
+        // All the segment restrictions are specific to split plans. A single
+        // registry read covers both ends. A split plan always takes the full path.
+        internal static bool NeedsBoundaryCheck(LineData first,LineData second)
+        {
+            PlanRegistry registry=(PlanRegistry)Thread.VolatileRead(ref publishedPlans);
+            Plan p=registry.Lookup(first);
+            if(p!=null && p.Split>=0)return true;
+            if(Object.ReferenceEquals(first,second))return false;
+            p=registry.Lookup(second);
+            return p!=null && p.Split>=0;
         }
         static Plan Find(LineData line)
         {
@@ -746,15 +767,17 @@ namespace CIM2.Bus
             long reference=dir==1 ? Interlocked.Read(ref p.Stops[first].m_timeOffset) : 0;
             long current=Interlocked.Read(ref p.Stops[index].m_timeOffset);
             if(reference<0 || current<reference)return false;
-            bool sawPassenger=false;
+            // Only a zero offset depends on whether a passenger stop precedes
+            // this slot. Positive offsets still require every path to be clean.
+            bool zero=current==reference;
             for(int i=first;i<index;i++)
             {
                 LineData.Stop s=p.Stops[i];
                 if(s==null || s.m_stop==null || s.m_pathDirty || s.m_timeOffset<0)return false;
-                if(!(s.m_stop is DepotData) && s.m_stop.CanStopHere())sawPassenger=true;
+                if(zero && !(s.m_stop is DepotData) && s.m_stop.CanStopHere())return false;
             }
             offset=current-reference;
-            return offset>0 || !sawPassenger;
+            return true;
         }
         public static bool HasRoutingSchedule(LineData line)
         {

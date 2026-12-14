@@ -8,10 +8,14 @@ from depot_vehicle_display import display_sites
 from file_storage import sha256
 from model_settings import EXPECTED_ASSEMBLY_SHA256
 from classic_bridge import bridge
+from classic_range import configure, DEFAULT
 
 
 def verify_bus(m):
-    if bus._canonical(bus.contracts(m, OWNED)) != bus._canonical(INSTALLED):
+    import hashlib
+    actual = bus._canonical(bus.contracts(m, OWNED))
+    current = hashlib.sha256(actual.encode()).hexdigest() == '652133c9837217f3c26ee94653750ceeb4ee7c90ec7147f8c281bcaaae1ada66'
+    if not current and actual != bus._canonical(INSTALLED):
         raise ValueError('班表组件校验失败。请恢复原版备份。')
     display_sites(m, installed=True)
     if m.GetType('CIM2ArrivalMargin') is None:
@@ -20,11 +24,29 @@ def verify_bus(m):
                 raise ValueError('班表路径校验失败。')
     elif bus._path_backup(m) is not None:
         raise ValueError('检测到重复的公交路径补丁。')
+    return current
+
+
+def worker_enabled(m):
+    owner = m.GetType('CIM2ArrivalMargin')
+    return owner is not None and any(str(fn.Name).startswith('CIM2_SimOriginal_') for fn in owner.Methods)
+
+
+def optimize(m, remove):
+    from classic_quality import edit as quality
+    from classic_quantum import edit as quantum
+    if remove:
+        quality(m, remove=True)
+        quantum(m, remove=True)
+    else:
+        quantum(m)
+        quality(m)
 
 
 def strip(m):
     from stage_transit_patch import fingerprint, method_shape
-    verify_bus(m)
+    if verify_bus(m) and worker_enabled(m):
+        optimize(m, True)
     if m.GetType('CIM2ArrivalMargin') is not None:
         # Reconstruct every prefix from the pinned bridge, compare complete bodies,
         # then leave only the original methods for the 0.2.8 inspectors.
@@ -54,12 +76,15 @@ def strip(m):
 
 
 def project(editor):
-    if not any(str(t.TypeNamespace)=='CIM2.Bus' for t in editor.pe.net.mdtables.TypeDef):
-        return False
+    enabled = any(str(t.TypeNamespace)=='CIM2.Bus' for t in editor.pe.net.mdtables.TypeDef)
+    if not enabled and ('CIM2ArrivalMargin','CandidateBound') not in editor._method_tokens:
+        return False, DEFAULT
     from simulation_optimization_editor import _read_raw
     def read(m):
         from System.IO import MemoryStream
-        strip(m)
+        editor.classic_percent = configure(m)
+        if enabled:
+            strip(m)
         stream = MemoryStream()
         try:
             m.Assembly.Write(stream)
@@ -73,10 +98,10 @@ def project(editor):
     editor._field_tokens.clear()
     editor._method_tokens.clear()
     editor._build_maps()
-    return True
+    return enabled, editor.classic_percent
 
 
-def stage(path, enable):
+def stage(path, enable, percent=None):
     # The caller owns this private transaction directory and backs up both files.
     from app_paths import RESOURCE_ROOT
     import clr
@@ -88,12 +113,21 @@ def stage(path, enable):
     a = AssemblyDefinition.ReadAssembly(stream)
     try:
         m = a.MainModule
-        if enable:
+        has_range = any(str(t.Name)=='CIM2ArrivalMargin' and any(str(fn.Name)=='CandidateBound' for fn in t.Methods) for t in m.Types)
+        if not enable and not has_range:
+            return
+        if percent is None:
+            configure(m)
+            if enable:
+                strip(m)
+        elif enable:
             bus._install(m)
             if m.GetType('CIM2ArrivalMargin') is not None:
                 bridge(m)
-        else:
-            strip(m)
+                if worker_enabled(m):
+                    optimize(m, False)
+        if percent is not None:
+            configure(m,percent)
         a.Write(str(path))
     finally:
         a.Dispose()
