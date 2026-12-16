@@ -11,11 +11,30 @@ from classic_bridge import bridge
 from classic_range import configure, DEFAULT
 
 
-def verify_bus(m):
+# Detect the installed implementation, independently of the app version and
+# the on/off switch. Never upgrade an unsigned or partially installed runtime.
+RELEASE_292 = '652133c9837217f3c26ee94653750ceeb4ee7c90ec7147f8c281bcaaae1ada66'
+CURRENT_REVISION = 5
+CURRENT = '095c84df0285d031429d67076dd59928cac4060c1ead954162cced8c7a01270e'
+EDITOR_292 = 'b2f38f996c89a255265b0fa4a1f46dcc25ce10873221b0438cac61465f09386e'
+PREVIEW_292 = '73da9407e9565aed4d5c38c181ad64c321c079c3222d2225a7c13570f54fdbb3'
+
+
+def bus_revision(m):
     import hashlib
     actual = bus._canonical(bus.contracts(m, OWNED))
-    current = hashlib.sha256(actual.encode()).hexdigest() == '652133c9837217f3c26ee94653750ceeb4ee7c90ec7147f8c281bcaaae1ada66'
-    if not current and actual != bus._canonical(INSTALLED):
+    digest = hashlib.sha256(actual.encode()).hexdigest()
+    if digest == CURRENT:
+        revision = CURRENT_REVISION
+    elif digest == EDITOR_292:
+        revision = 4
+    elif digest == PREVIEW_292:
+        revision = 3
+    elif digest == RELEASE_292:
+        revision = 2
+    elif actual == bus._canonical(INSTALLED):
+        revision = 1
+    else:
         raise ValueError('班表组件校验失败。请恢复原版备份。')
     display_sites(m, installed=True)
     if m.GetType('CIM2ArrivalMargin') is None:
@@ -24,7 +43,11 @@ def verify_bus(m):
                 raise ValueError('班表路径校验失败。')
     elif bus._path_backup(m) is not None:
         raise ValueError('检测到重复的公交路径补丁。')
-    return current
+    return revision
+
+
+def verify_bus(m):
+    return bus_revision(m) == CURRENT_REVISION
 
 
 def worker_enabled(m):
@@ -45,7 +68,8 @@ def optimize(m, remove):
 
 def strip(m):
     from stage_transit_patch import fingerprint, method_shape
-    if verify_bus(m) and worker_enabled(m):
+    revision = bus_revision(m)
+    if revision >= 2 and worker_enabled(m):
         optimize(m, True)
     if m.GetType('CIM2ArrivalMargin') is not None:
         # Reconstruct every prefix from the pinned bridge, compare complete bodies,
@@ -73,9 +97,11 @@ def strip(m):
                 raise ValueError('直线算路班表入口校验失败。')
             detach(fn,count,local)
     bus._remove(m)
+    return revision != CURRENT_REVISION
 
 
 def project(editor):
+    editor._bus_timetable_requires_upgrade = False
     enabled = any(str(t.TypeNamespace)=='CIM2.Bus' for t in editor.pe.net.mdtables.TypeDef)
     if not enabled and ('CIM2ArrivalMargin','CandidateBound') not in editor._method_tokens:
         return False, DEFAULT
@@ -84,7 +110,7 @@ def project(editor):
         from System.IO import MemoryStream
         editor.classic_percent = configure(m)
         if enabled:
-            strip(m)
+            editor._bus_timetable_requires_upgrade = strip(m)
         stream = MemoryStream()
         try:
             m.Assembly.Write(stream)

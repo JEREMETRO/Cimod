@@ -30,6 +30,9 @@ namespace CIM2.Bus
             internal LineData.TimeTable[] Tables;
             internal LineData.TimeTable[] LegacyTables;
             internal bool LegacyMode;
+            // Confirmed plans on a real, unfinished line. These are never
+            // published to the routing or vehicle-dispatch registry.
+            internal DaySchedule[] UnfinishedDown, UnfinishedUp;
         }
 
         internal static bool IsEligibleLine(LineData line)
@@ -54,24 +57,61 @@ namespace CIM2.Bus
             if (IsEligibleLine(line) && BusTimetableSync.Available(line.m_gameState)) BusDualDispatch.CanonicalizeMain(line);
         }
 
+        // SelectionPanel.Refresh and LinePanel.Refresh copy the stops and the main
+        // depot into a transient line, but do not copy its company. InsertStop
+        // overwrites m_depot even for a preview. Removing a nonzero stop does
+        // not restore it, and the next hover checks it before doing any edits.
+        public static void RestorePreviewMain(LineData preview, LineData current)
+        {
+            if (preview == null || preview == current || preview.m_objectID != 0 ||
+                !SameTransportType(preview, current) || current.m_objectID == 0 ||
+                Object.ReferenceEquals(current.m_gameState, null) ||
+                !Object.ReferenceEquals(preview.m_gameState, current.m_gameState) ||
+                !(current.m_owner is CompanyData) ||
+                (preview.m_owner != null && preview.m_owner != current.m_owner) ||
+                !BusTimetableSync.Available(current.m_gameState)) return;
+
+            DepotData main = current.m_depot;
+            if (main == null || main == preview.m_depot || main.m_owner != current.m_owner ||
+                !Object.ReferenceEquals(main.m_gameState, current.m_gameState) ||
+                !DepotTransfer.MatchesType(main, current.m_type) ||
+                current.m_stops == null || current.m_stops.Length == 0 || current.m_stops[0] == null ||
+                current.m_stops[0].m_stop != main || preview.m_stops == null ||
+                preview.m_stops.Length == 0 || preview.m_stops[0] == null ||
+                preview.m_stops[0].m_stop != main) return;
+
+            // Restore only the preview pointer. The real insertion, ownership
+            // checks, stop counters and close-loop rules remain native.
+            preview.m_depot = main;
+        }
+
+        internal static bool CanEditLine(LineData line)
+        {
+            // SelectionPanel allows editing immediately after AddObjectAction
+            // assigns an id, even before the first depot has been inserted.
+            return IsEligibleLine(line) && line.m_objectID != 0 && !Object.ReferenceEquals(line.m_gameState, null);
+        }
+
         public static TimetableDialog TryOpen(TimetableDialog prefab, SelectionPanel panel, LineData line)
         {
             if (openingLegacy || prefab == null || panel == null) return null;
             LineData actual = panel.m_object as LineData;
             if (actual == null && line != null && line.m_objectID != 0) actual = line;
-            if (!IsEligibleLine(actual) || actual.m_objectID == 0 || !actual.m_complete || actual.m_gameState == null) return null;
+            if (!CanEditLine(actual)) return null;
             if (!BusTimetableSync.Available(actual.m_gameState)) return null;
 
+            var session = new EditorSession(prefab, panel, actual);
             try
             {
-                var session = new EditorSession(prefab, panel, actual);
                 session.Open();
                 return session.VisibleWindow;
             }
             catch (Exception error)
             {
+                session.AbortOpen();
                 Debug.LogWarning("线路排班窗口无法打开：" + error);
-                return null;
+                // Never silently hand an eligible line to the six-page editor.
+                return BusTimetableWindow.OpenFailure(prefab);
             }
         }
 
@@ -81,12 +121,13 @@ namespace CIM2.Bus
                 !BusTimetableSync.Available(line.m_gameState)) return;
             if (BusDualDispatch.CanonicalizeMain(line)) line.StopsUpdated();
             NativeState snapshot = GetNativeState(line);
-            if (snapshot != null && snapshot.Stops == line.m_stops && snapshot.Depot == line.m_depot
+            if (snapshot != null && snapshot.UnfinishedDown == null &&
+                snapshot.Stops == line.m_stops && snapshot.Depot == line.m_depot
                 && snapshot.Tables == line.m_timeTables) return;
 
             try
             {
-                DaySchedule[] oldDown = ReadRegisteredWeek(line, Direction.Down);
+                DaySchedule[] oldDown = EditableWeek(line, Direction.Down, snapshot);
                 int split = BusDualDispatch.SecondaryIndex(line);
                 LineData.TimeTable[] native = line.m_timeTables;
                 DaySchedule[] down;
@@ -98,7 +139,7 @@ namespace CIM2.Bus
                 else
                 {
                     down = oldDown;
-                    up = split < 0 ? null : ReadRegisteredWeek(line, Direction.Up) ?? CopyUpwardWeek(oldDown);
+                    up = split < 0 ? null : EditableWeek(line, Direction.Up, snapshot) ?? CopyUpwardWeek(oldDown);
                     if (legacyEdited)
                         MergeLegacyChanges(down, up, ToLegacyTables(snapshot.Tables), ToLegacyTables(native),
                             legacyMode, out down, out up);
@@ -149,6 +190,43 @@ namespace CIM2.Bus
             lock (CacheLock) NativeStates[line] = state;
         }
 
+        private static DaySchedule[] EditableWeek(LineData line, Direction direction, NativeState snapshot)
+        {
+            if (snapshot != null && snapshot.UnfinishedDown != null)
+                return direction == Direction.Down ? snapshot.UnfinishedDown : snapshot.UnfinishedUp;
+            return ReadRegisteredWeek(line, direction);
+        }
+
+        private static void StoreUnfinished(LineData line, DaySchedule[] down, DaySchedule[] up,
+            bool legacy, LineData.TimeTable[] archive, LineData.TimeTable[] visible)
+        {
+            if (!CanEditLine(line) || line.m_complete) throw new ArgumentException("线路状态已改变，请重新打开时刻表。");
+            // Store the native projection only for compatibility. It is lossy,
+            // so retain both precise weeks until the completed route can bind.
+            var metadata = new NativeState();
+            metadata.City = line.m_gameState;
+            metadata.Stops = line.m_stops;
+            metadata.Depot = line.m_depot;
+            metadata.Tables = visible ?? (legacy ? archive : ToNativeTables(TimetableConversion.ProjectLegacy(down).Tables));
+            metadata.LegacyTables = archive;
+            metadata.LegacyMode = legacy;
+            metadata.UnfinishedDown = (DaySchedule[])down.Clone();
+            if (BusDualDispatch.SecondaryIndex(line) >= 0)
+            {
+                metadata.UnfinishedUp = up == null || up.Length == 0 ? CopyUpwardWeek(down) : (DaySchedule[])up.Clone();
+                for (int day = 0; day < Calendar.DaysPerWeek; day++)
+                {
+                    int next = Calendar.NextDay(day);
+                    if (!Calendar.ValidateOperatingDay(down[day], metadata.UnfinishedUp[day],
+                        down[next], metadata.UnfinishedUp[next]).IsBalanced)
+                        throw new ArgumentException(TimetableText.Local("上下行班次不平衡。", "Departure counts differ."));
+                }
+            }
+            BusDualDispatch.Unregister(line);
+            if (line.m_timeTables != metadata.Tables) line.SetTimeTables(metadata.Tables);
+            lock (CacheLock) NativeStates[line] = metadata;
+        }
+
         private static bool IsCityLegacyMode(GameState city)
         {
             lock (CacheLock)
@@ -184,13 +262,15 @@ namespace CIM2.Bus
             EnsureWorldRegistered(city);
             for (LineData line = city.m_transportManager.m_firstLine; line != null; line = line.m_nextLine)
             {
-                if (!IsEligibleLine(line) || !line.m_complete || line.m_objectID == 0) continue;
+                if (!CanEditLine(line)) continue;
+                NativeState before = GetNativeState(line);
+                if (!line.m_complete && line != editedLine && before == null) continue;
                 var change = new ModeChange();
                 change.Line = line;
-                change.Before = GetNativeState(line);
+                change.Before = before;
                 change.BeforeNative = line.m_timeTables;
-                change.BeforeDown = ReadRegisteredWeek(line, Direction.Down);
-                change.BeforeUp = ReadRegisteredWeek(line, Direction.Up);
+                change.BeforeDown = EditableWeek(line, Direction.Down, before);
+                change.BeforeUp = EditableWeek(line, Direction.Up, before);
                 DaySchedule[] down = line == editedLine && editedDown != null ? editedDown : change.BeforeDown;
                 change.Native = legacy && down != null ? ToNativeTables(TimetableConversion.ProjectLegacy(down).Tables)
                     : line == editedLine && editedLegacy != null ? editedLegacy : line.m_timeTables;
@@ -209,6 +289,12 @@ namespace CIM2.Bus
                 {
                     applied++;
                     string error = change.ImportError;
+                    if (!change.Line.m_complete)
+                    {
+                        if (error != null) throw new ArgumentException(error);
+                        StoreUnfinished(change.Line, change.Down, change.Up, legacy, change.Native, change.Native);
+                        continue;
+                    }
                     if (error != null || !BusDualDispatch.TryRegister(change.Line, change.Down, change.Up, out error))
                     {
                         if (change.Line == editedLine && !legacy && change.ImportError != null)
@@ -227,6 +313,22 @@ namespace CIM2.Bus
                 {
                     ModeChange change = changes[i];
                     string ignored;
+                    if (!change.Line.m_complete)
+                    {
+                        change.Line.SetTimeTables(change.BeforeNative);
+                        if (change.Before == null) ForgetLine(change.Line);
+                        else
+                        {
+                            if (change.Before.UnfinishedDown == null && change.BeforeDown != null)
+                            {
+                                BusDualDispatch.TryRegister(change.Line, change.BeforeDown, change.BeforeUp, out ignored);
+                                BusDualDispatch.UseNativeTimetable(change.Line, change.Before.LegacyMode);
+                                change.Line.SetTimeTables(change.BeforeNative);
+                            }
+                            lock (CacheLock) NativeStates[change.Line] = change.Before;
+                        }
+                        continue;
+                    }
                     if (change.BeforeDown == null) BusDualDispatch.Unregister(change.Line);
                     else BusDualDispatch.TryRegister(change.Line, change.BeforeDown, change.BeforeUp, out ignored);
                     change.Line.SetTimeTables(change.BeforeNative);
@@ -402,9 +504,13 @@ namespace CIM2.Bus
 
         private static BusTimetableCopySource CopySource(LineData line, bool dual)
         {
-            DaySchedule[] down = ReadRegisteredWeek(line, Direction.Down);
+            NativeState snapshot = GetNativeState(line);
+            DaySchedule[] down = EditableWeek(line, Direction.Down, snapshot);
             bool sourceDual = BusDualDispatch.SecondaryIndex(line) >= 0;
-            DaySchedule[] up = dual && sourceDual ? ReadRegisteredWeek(line, Direction.Up) : null;
+            DaySchedule[] up = dual && sourceDual ? EditableWeek(line, Direction.Up, snapshot) : null;
+            if (snapshot != null && snapshot.UnfinishedDown != null && snapshot.Tables != line.m_timeTables)
+                MergeLegacyChanges(down, up, ToLegacyTables(snapshot.Tables), ToLegacyTables(line.m_timeTables),
+                    snapshot.LegacyMode, out down, out up);
             if (down == null) ImportWeeks(ToLegacyTables(line.m_timeTables), dual, false, out down, out up);
             else if (dual && up == null) up = CopyUpwardWeek(down);
             return FromWeeks(down, up);
@@ -441,6 +547,10 @@ namespace CIM2.Bus
             private DaySchedule registeredAtOpen;
             private int split;
             private int networkRevision;
+            private bool completeAtOpen;
+            private uint idAtOpen;
+            private OwnerBase ownerAtOpen;
+            private uint[] stopIdsAtOpen;
             internal TimetableDialog VisibleWindow
             {
                 get { return legacyWindow != null ? legacyWindow : (TimetableDialog)editor.NativeWindow; }
@@ -454,6 +564,16 @@ namespace CIM2.Bus
                 state = line.m_gameState;
             }
 
+            internal void AbortOpen()
+            {
+                if (legacyWindow != null)
+                {
+                    legacyWindow.gameObject.SetActive(false);
+                    Object.Destroy(legacyWindow.gameObject);
+                }
+                if (editor != null) editor.Close();
+            }
+
             internal BusTimetableWindow Open()
             {
                 var binding = new BusTimetableBinding();
@@ -463,6 +583,10 @@ namespace CIM2.Bus
                     EnsureRegistered(line);
                     networkRevision = BusTimetableSync.Revision(state,line.m_objectID);
                     stops = line.m_stops;
+                    stopIdsAtOpen = GetStopIds(line);
+                    completeAtOpen = line.m_complete;
+                    idAtOpen = line.m_objectID;
+                    ownerAtOpen = line.m_owner;
                     depot = line.m_depot;
                     split = BusDualDispatch.SecondaryIndex(line);
                     nativeAtOpen = line.m_timeTables;
@@ -471,7 +595,7 @@ namespace CIM2.Bus
                     binding.Down = source.Down;
                     binding.Up = source.Up;
                     NativeState native = GetNativeState(line);
-                    binding.LegacyMode = native != null && native.LegacyMode;
+                    binding.LegacyMode = native == null ? IsCityLegacyMode(state) : native.LegacyMode;
                     var candidates = new List<LineData>();
                     for (LineData item = state.m_transportManager.m_firstLine; item != null; item = item.m_nextLine)
                         if (item != line && SameTransportType(line, item) && item.m_complete && item.m_owner == line.m_owner)
@@ -551,7 +675,9 @@ namespace CIM2.Bus
 
             private bool IsCurrent()
             {
-                return panel != null && Object.ReferenceEquals(panel.m_object, line) && line.m_complete
+                return panel != null && Object.ReferenceEquals(panel.m_object, line)
+                    && line.m_objectID == idAtOpen && idAtOpen != 0 && line.m_complete == completeAtOpen
+                    && Object.ReferenceEquals(line.m_gameState, state) && line.m_owner == ownerAtOpen
                     && line.m_stops == stops && line.m_depot == depot;
             }
 
@@ -564,7 +690,7 @@ namespace CIM2.Bus
                 {
                     if (!source.m_complete || source.m_gameState != state || source.m_owner != line.m_owner ||
                         !SameTransportType(source, line)) return null;
-                    return CopySource(source, split >= 0);
+                    return CopySource(source, split >= 0 || BusDualDispatch.SecondaryIndex(source) >= 0);
                 }
                 finally { state.ExitSimulationData(); }
             }
@@ -718,7 +844,8 @@ namespace CIM2.Bus
                 state.EnterSimulationData();
                 try
                 {
-                    if (!IsCurrent() || split != BusDualDispatch.SecondaryIndex(line)) return TimetableText.Local("线路站序已改变，请重新打开排班窗口。", "Stops changed. Reopen the timetable.");
+                    if (!IsCurrent() || split != BusDualDispatch.SecondaryIndex(line)
+                        || !SameStops(stopIdsAtOpen, GetStopIds(line))) return TimetableText.Local("线路站序已改变，请重新打开排班窗口。", "Stops changed. Reopen the timetable.");
                     if (nativeAtOpen != line.m_timeTables || registeredAtOpen != BusDualDispatch.GetSchedule(line, Direction.Down, 0))
                         return TimetableText.Local("线路班表在编辑期间已更新，请重新打开排班窗口。", "Timetable updated elsewhere. Reopen it.");
                     if(IsMultiplayer())
@@ -731,6 +858,11 @@ namespace CIM2.Bus
                     NativeState previous = GetNativeState(line);
                     LineData.TimeTable[] original = previous != null && previous.LegacyTables != null
                         ? previous.LegacyTables : line.m_timeTables;
+                    if (!line.m_complete)
+                    {
+                        StoreUnfinished(line, down, up, oldMode, oldMode ? legacyTables : original, null);
+                        return null;
+                    }
                     string error;
                     if (!BusDualDispatch.TryRegister(line, down, up, out error)) return error;
                     if (oldMode) line.SetTimeTables(legacyTables);
@@ -744,8 +876,11 @@ namespace CIM2.Bus
 
         internal static bool MatchesNetworkDraft(LineData line,SavedLineSchedule record)
         {
-            if (!IsEligibleLine(line) || !line.m_complete || line.m_objectID != record.LineId ||
+            if (!CanEditLine(line) || line.m_objectID != record.LineId ||
                 !String.Equals(line.m_type.m_id, record.VehicleTypeId, StringComparison.Ordinal)) return false;
+            if (!line.m_complete && (record.LegacyTripCount != 0 || record.DownLastDeparture != -1 ||
+                record.UpLastDeparture != -1 || record.DownPendingDeparture != -1 || record.UpPendingDeparture != -1))
+                return false;
             int split=BusDualDispatch.SecondaryIndex(line);
             return split==record.SplitStopIndex && DepotId(line.m_depot)==record.MainDepotId &&
                 SecondaryId(line,split)==record.SecondaryDepotId && SameStops(record.StopIds,GetStopIds(line));
@@ -756,6 +891,11 @@ namespace CIM2.Bus
             NativeState previous=GetNativeState(line);
             LineData.TimeTable[] archive=record.LegacyMode ? ToNativeTables(record.LegacyBaseline) :
                 (previous!=null && previous.LegacyTables!=null ? previous.LegacyTables : line.m_timeTables);
+            if (!line.m_complete)
+            {
+                StoreUnfinished(line, record.Down, record.Up, record.LegacyMode, archive, null);
+                return true;
+            }
             string error;
             if(!BusDualDispatch.TryRegister(line,record.Down,record.Up,out error)) return false;
             if(record.LegacyMode) line.SetTimeTables(archive);

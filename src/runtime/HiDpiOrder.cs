@@ -114,6 +114,16 @@ public static partial class CIM2HiDpiV1
     }
     internal static Camera FontCameraForLayer(int layer)
     {
+        // NGUI already maintains its UI camera registry. Looking through the
+        // whole scene here makes every stable menu frame scale with city size.
+        // Read the live registry so replacement/disable is observed immediately.
+        UICamera ui=UICamera.FindCameraForLayer(layer);
+        if(ui!=null && ui.enabled && ui.gameObject.activeInHierarchy)
+        {
+            Camera registered=ui.cachedCamera;
+            if(registered!=null && registered.enabled && registered.gameObject.activeInHierarchy &&
+                (registered.cullingMask&(1<<layer))!=0)return registered;
+        }
         int frame=Time.frameCount;
         if(HiDpiCameraFrame!=frame)
         {HiDpiCameraFrame=frame;HiDpiFrameCameras.Clear();}
@@ -518,14 +528,20 @@ public static partial class CIM2HiDpiV1
         List<UILabel> pending=null;
         try
         {
-            for(int i=0;i<state.menuLabels.Count;i++)
+            FontDrawBeginObservationBatch();
+            try
             {
-                UILabel label=state.menuLabels[i];
-                if(label==null || (!first && FontOwnMaterial(label.material) && FontLabelGlyphsReady(label)) ||
-                    !FontSupported(label.font) || !label.enabled || !label.gameObject.activeInHierarchy)continue;
-                if(pending==null)pending=new List<UILabel>();
-                pending.Add(label);
+                for(int i=0;i<state.menuLabels.Count;i++)
+                {
+                    UILabel label=state.menuLabels[i];
+                    if(label==null || !label.enabled || !label.gameObject.activeInHierarchy)continue;
+                    if((!first && FontOwnMaterial(label.material) && FontLabelGlyphsReady(label)) ||
+                        !FontSupported(label.font))continue;
+                    if(pending==null)pending=new List<UILabel>();
+                    pending.Add(label);
+                }
             }
+            finally { FontDrawEndObservationBatch(); }
             if(pending!=null)
             {
                 for(int i=0;i<pending.Count;i++)

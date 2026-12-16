@@ -217,14 +217,15 @@ class ModifierWindow(QMainWindow):
     def refresh_state(self, message: str = '') -> None:
         valid = self.session is not None
         writable = valid and self._identity_valid and not self._closing and self._path_matches_session()
-        save_available = valid and (bool(self.session.active_dirty_keys)
-                                   or any(self.session.snapshot.values.get(key) is True for key in
+        upgrade_available = valid and any(self.session.snapshot.values.get(key) is True for key in
                                           ('autosave.requires_upgrade', 'hidpi.requires_upgrade',
                                            'simulation.requires_upgrade',
                                            'fixes.map_recovery_requires_upgrade',
                                            'fixes.object_display_requires_upgrade',
                                            'fixes.stage_transit_requires_upgrade',
-                                           'fixes.multiplayer_sync_requires_upgrade')))
+                                           'fixes.bus_timetable_requires_upgrade',
+                                           'fixes.multiplayer_sync_requires_upgrade'))
+        save_available = valid and (bool(self.session.active_dirty_keys) or upgrade_available)
         self.save_button.setEnabled(writable and not self._busy and save_available)
         self.restore_button.setEnabled(writable and not self._busy and self._backup is not None)
         self.restore_button.setToolTip('' if self._backup is not None else copy.NO_BACKUP)
@@ -235,7 +236,10 @@ class ModifierWindow(QMainWindow):
         for page in self._pages.values():
             if hasattr(page, 'set_operation_busy'):
                 page.set_operation_busy(self._busy or not self._identity_valid or self._closing)
-        if message:
+        if (upgrade_available and writable and not self._busy and message in ('', copy.CLEAN)
+                and not self.session.active_dirty_keys and not self.session.held_dirty_keys):
+            self.state_label.setText('检测到补丁更新，请点击“保存全部更改”。')
+        elif message:
             self.state_label.setText(message)
         elif self._busy:
             self.state_label.setText(copy.SAVING)
@@ -336,7 +340,7 @@ class ModifierWindow(QMainWindow):
         changes = self.session.validate(scope)
         if isinstance(changes, tuple):
             issue = changes[0]
-            page = 'preferences' if issue.key.startswith('weights.') else 'transit' if issue.key.startswith('transit.') or issue.key == 'fixes.stage_transit' else 'repairs' if issue.key.startswith(('fixes.', 'autosave.')) else 'daily'
+            page = 'preferences' if issue.key.startswith('weights.') else 'transit' if issue.key.startswith('transit.') or issue.key in ('fixes.stage_transit', 'fixes.bus_timetable') else 'repairs' if issue.key.startswith(('fixes.', 'autosave.')) else 'daily'
             self.activate_page(page)
             self._pages[page].focus_issue(issue)
             self.state_label.setText(copy.INVALID)

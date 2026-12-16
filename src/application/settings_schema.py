@@ -324,7 +324,7 @@ def validate_draft(snapshot: EditorSnapshot, raw: dict[str, str | bool],
             and type(values.get('hidpi.enabled')) is bool):
         dirty.add('hidpi.enabled')
     if scope == SaveScope.ALL_CHANGES:
-        for repair in ('map_recovery', 'multiplayer_sync', 'object_display'):
+        for repair in ('map_recovery', 'multiplayer_sync', 'object_display', 'bus_timetable'):
             key = 'fixes.' + repair
             if snapshot.values.get(key + '_requires_upgrade') is True and type(values.get(key)) is bool:
                 dirty.add(key)

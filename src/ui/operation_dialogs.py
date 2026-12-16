@@ -110,7 +110,10 @@ def _change_lines(changes) -> list[str]:
             continue
         value = changes.values.get(key)
         if spec.kind == 'boolean':
-            text = '启用' if value else '关闭'
+            flag = (key + '_requires_upgrade' if key.startswith('fixes.') else
+                    key.split('.')[0] + '.requires_upgrade' if key.endswith('.enabled') else None)
+            upgrading = flag is not None and changes.values.get(flag) is True
+            text = '升级（保持启用）' if value and upgrading else '启用' if value else '关闭'
         elif spec.kind == 'choice':
             text = '自定义活动组合' if value == 'template' else '游戏原有分支'
         else:

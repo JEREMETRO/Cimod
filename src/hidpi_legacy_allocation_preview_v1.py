@@ -1,0 +1,5 @@
+"""Installed HiDPI contracts from before native allocation and exact-time fixes."""
+SHA256 = "2aae8cf09791dff1a757cb65d6c984ca1abdb2b15f421d541833a96f08fd5740"
+PRE_EXACT_TIME_SHA256 = "db2371867eabe84f3a7698c4d4c538b1a7e10a0f6a14e4b80f92ab42cba41bb4"
+PRE_STOP_FORMAT_SHA256 = "aee30d69e5f5edabf7ef5eb18a7de59e304f0a534a076cfe94bece1430f6b239"
+PRE_NO_REDIRTY_SHA256 = "cd1ad0824dd16b992378ae73fe4425a7c0237ec4fe527f0ba315ef9204a61501"

@@ -162,7 +162,7 @@ def _install_hooks(module,helpers):
         install_path_filters(path,helpers[PREFIX+'BusNativeRouting'])
     install_onboard_filter(targets['CitizenData.TickTransport'],helpers[PREFIX+'BusNativeRouting'])
     from bus_native_spawning import install_depot_transitions
-    install_depot_transitions(targets, _member(helpers,'BusGameAdapter','NormalizeBusMain'),
+    install_depot_transitions(targets, _member(helpers,'BusGameAdapter','RestorePreviewMain'),
         _member(helpers,'BusDualDispatch','NeedsTerminalAlight'))
     info=targets['InfoTool.OnGUI'];native=info.Body.Instructions[0]
     _prepend(info,[I.Create(O.Call,_member(helpers,'BusTimetableWindow','BlocksMapSelection')),

@@ -10,7 +10,7 @@ from file_storage import sha256
 
 def test_repair(source):
     from ui.copy import APP_TITLE
-    assert APP_TITLE == 'Cimod 0.2.9.2'
+    assert APP_TITLE == 'Cimod 0.2.9.3'
     assert FIELDS['fixes.bus_timetable'].label == '启用可自定义间隔、支持上下行的时刻表'
     assert 'test_workspace' in source.parts and source.name=='Assembly-CSharp.dll'
     root=source.parent

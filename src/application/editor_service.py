@@ -144,6 +144,7 @@ class EditorService:
                     values.update({f'daily.{key}': schedule[key] for key in PLAN_DEFAULTS})
                     values['transit.candidate_percent'] = percent
                     values['fixes.bus_timetable'] = timetable
+                    values['fixes.bus_timetable_requires_upgrade'] = editor._bus_timetable_requires_upgrade
                     values['simulation.enabled'] = simulation_enabled
                     values['simulation.requires_upgrade'] = editor._simulation_requires_upgrade
                     runtime = self._runtime_manager(path)
@@ -282,7 +283,7 @@ class EditorService:
                     if actual != values[key]:
                         raise ValueError(f'暂存结果未通过复读验证：{key}')
                     upgrade_key = key + '_requires_upgrade'
-                    if (key in ('fixes.map_recovery', 'fixes.multiplayer_sync', 'fixes.object_display', 'fixes.stage_transit') and
+                    if (key in ('fixes.map_recovery', 'fixes.multiplayer_sync', 'fixes.object_display', 'fixes.stage_transit', 'fixes.bus_timetable') and
                             values.get(upgrade_key) is True and
                             staged.values.get(upgrade_key) is not False):
                         raise RuntimeError('修复安装校验失败。')
