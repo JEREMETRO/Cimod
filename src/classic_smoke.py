@@ -55,14 +55,14 @@ def test_classic(source):
             old = source.with_name(f'{kind}{version}.dll')
             if old.is_file():
                 upgrades[old.name] = test_update_only(old,display=kind=='Both')
-    for name in ('Ui292.dll','Editor292.dll'):
+    for name in ('Ui292.dll','Editor292.dll','Both293.dll','Loop293.dll','Window293.dll'):
         ui = source.with_name(name)
         if ui.is_file():
-            upgrades[ui.name] = test_update_only(ui,display=True,current_font=True)
+            upgrades[ui.name] = test_update_only(ui,display=True,display_update=name!='Window293.dll')
     return dict(ok=True,sha256=records,font_upgrade=upgraded,updates=upgrades)
 
 
-def test_update_only(target, *, display, current_font=False):
+def test_update_only(target, *, display, bus_update=True, display_update=None):
     """Open the real presenter and save an existing patch without changing any setting."""
     import json
     from application.settings_schema import FIELDS
@@ -78,13 +78,16 @@ def test_update_only(target, *, display, current_font=False):
     original_config = sha256(side)
     snapshot = service.inspect(target)
     values = snapshot.values
+    if display_update is None:
+        display_update = display
     key = 'fixes.bus_timetable'
-    assert values[key] and values[key+'_requires_upgrade']
-    assert values['hidpi.enabled'] is display and values['hidpi.requires_upgrade'] is (display and not current_font)
+    assert values[key] and values[key+'_requires_upgrade'] is bus_update
+    assert values['hidpi.enabled'] is display and values['hidpi.requires_upgrade'] is display_update
     session = EditorSession(snapshot)
     assert not session.active_dirty_keys and not session.held_dirty_keys
     edits = session.validate(SaveScope.ALL_CHANGES)
-    expected = {key, 'hidpi.enabled'} if display and not current_font else {key}
+    expected = {key} if bus_update else set()
+    if display_update:expected.add('hidpi.enabled')
     assert isinstance(edits,ValidatedChanges) and edits.dirty_keys==expected, repr(edits.dirty_keys)
     assert all('升级（保持启用）' in line for line in _change_lines(edits))
     assert not session.validate(SaveScope.STAGE_FIX).dirty_keys

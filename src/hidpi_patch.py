@@ -27,6 +27,8 @@ PRE_ALLOCATION_PREVIEW_VERSION = 25
 PRE_EXACT_TIME_PREVIEW_VERSION = 26
 PRE_STOP_FORMAT_VERSION = 27
 PRE_NO_REDIRTY_VERSION = 28
+PRE_WINDOW_FIT_VERSION = 29
+PRE_WINDOW_FIT_SHA256 = 'e89abf63952aa691bfa10c7e35bcaf93084ae4df5e06646a71341f87cb887255'
 SPECS = {
     ('UIRoot','Update'): ('Height',),
     ('UIOrthoCamera','Update'): ('Height',),
@@ -229,7 +231,10 @@ def _legacy_version(module, actual=None):
     from hidpi_legacy_allocation_preview_v1 import (SHA256 as PRE_ALLOCATION_PREVIEW_SHA256,
                                                      PRE_EXACT_TIME_SHA256, PRE_STOP_FORMAT_SHA256,
                                                      PRE_NO_REDIRTY_SHA256)
-    if hashlib.sha256(_canonical(value).encode('ascii')).hexdigest()==PRE_NO_REDIRTY_SHA256:
+    full_digest=hashlib.sha256(_canonical(value).encode('ascii')).hexdigest()
+    if full_digest==PRE_WINDOW_FIT_SHA256:
+        return PRE_WINDOW_FIT_VERSION
+    if full_digest==PRE_NO_REDIRTY_SHA256:
         return PRE_NO_REDIRTY_VERSION
     targets=_targets(module)
     value=_project_native_optimizations(value,targets,STOP_FORMAT_METHODS,NATIVE)
@@ -368,7 +373,7 @@ def read_component_info(module):
     if _canonical(actual) != _canonical(expected) and not version:
         raise RuntimeError('Unknown HiDPI native/helper IL or metadata')
     font_hashes = {}
-    if enabled and version in (0, IBM_PLEX_OPTIONS_VERSION, IBM_PLEX_BASELINE_VERSION, IBM_PLEX_MIXED_LINES_VERSION, RELEASE_025_VERSION, REFRESH_PREVIEW_VERSION, WINDOW_FLASH_PREVIEW_VERSION, SETTINGS_PREVIEW_VERSION, RELEASE_026_VERSION, RELEASE_027_VERSION, RELEASE_028_QUICK_VERSION, RELEASE_029_VERSION, WINDOW_TEXT_PREVIEW_VERSION, SURFACE_LOAD_PREVIEW_VERSION, PACING_PREVIEW_VERSION, NATURAL_PREVIEW_VERSION,NATURAL_BOUNDS_PREVIEW_VERSION,PRE_ALLOCATION_PREVIEW_VERSION,PRE_EXACT_TIME_PREVIEW_VERSION,PRE_STOP_FORMAT_VERSION,PRE_NO_REDIRTY_VERSION):
+    if enabled and version in (0, IBM_PLEX_OPTIONS_VERSION, IBM_PLEX_BASELINE_VERSION, IBM_PLEX_MIXED_LINES_VERSION, RELEASE_025_VERSION, REFRESH_PREVIEW_VERSION, WINDOW_FLASH_PREVIEW_VERSION, SETTINGS_PREVIEW_VERSION, RELEASE_026_VERSION, RELEASE_027_VERSION, RELEASE_028_QUICK_VERSION, RELEASE_029_VERSION, WINDOW_TEXT_PREVIEW_VERSION, SURFACE_LOAD_PREVIEW_VERSION, PACING_PREVIEW_VERSION, NATURAL_PREVIEW_VERSION,NATURAL_BOUNDS_PREVIEW_VERSION,PRE_ALLOCATION_PREVIEW_VERSION,PRE_EXACT_TIME_PREVIEW_VERSION,PRE_STOP_FORMAT_VERSION,PRE_NO_REDIRTY_VERSION,PRE_WINDOW_FIT_VERSION):
         from hidpi_runtime_blob import FONT_SHA256
         font_hashes = FONT_SHA256
     elif version == SOURCE_SANS_OPTIONS_VERSION:
@@ -862,8 +867,9 @@ def _uninstall(module, legacy=False):
 def apply(module, settings):
     if type(settings) is not dict or set(settings) != {'enabled'} or type(settings['enabled']) is not bool:
         raise ValueError('请检查标出的设置。')
-    current = read_settings(module)
-    legacy = _legacy_version(module) if current['enabled'] else 0
+    info = read_component_info(module)
+    current = {'enabled':info['enabled']}
+    legacy = _legacy_version(module) if info['requires_upgrade'] else 0
     if current == settings and not legacy: return
     if legacy:
         _uninstall(module, legacy=legacy)

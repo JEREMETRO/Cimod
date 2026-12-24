@@ -14,8 +14,10 @@ from classic_range import configure, DEFAULT
 # Detect the installed implementation, independently of the app version and
 # the on/off switch. Never upgrade an unsigned or partially installed runtime.
 RELEASE_292 = '652133c9837217f3c26ee94653750ceeb4ee7c90ec7147f8c281bcaaae1ada66'
-CURRENT_REVISION = 5
-CURRENT = '095c84df0285d031429d67076dd59928cac4060c1ead954162cced8c7a01270e'
+RELEASE_293 = '095c84df0285d031429d67076dd59928cac4060c1ead954162cced8c7a01270e'
+LOOP_293 = '5c4fdd1258a750385c5ec1e4af6d47fa840cb7acd62409765ae5352fe4a62be4'
+CURRENT_REVISION = 7
+CURRENT = 'e021c0f2307b87aefb03d228b1cfbc1e86cf89a4b2cbf74b482cbbcaa5690d88'
 EDITOR_292 = 'b2f38f996c89a255265b0fa4a1f46dcc25ce10873221b0438cac61465f09386e'
 PREVIEW_292 = '73da9407e9565aed4d5c38c181ad64c321c079c3222d2225a7c13570f54fdbb3'
 
@@ -26,6 +28,10 @@ def bus_revision(m):
     digest = hashlib.sha256(actual.encode()).hexdigest()
     if digest == CURRENT:
         revision = CURRENT_REVISION
+    elif digest == LOOP_293:
+        revision = 6
+    elif digest == RELEASE_293:
+        revision = 5
     elif digest == EDITOR_292:
         revision = 4
     elif digest == PREVIEW_292:

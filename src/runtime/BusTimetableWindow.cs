@@ -2540,9 +2540,9 @@ namespace CIM2.Bus
             int ownCount = defaults ? 0 : Math.Min(BusTimetableWindow.OwnCopyCount(binding), labels.Length);
             for (int i = 0; i < labels.Length; i++)
             {
-                if (own)
+                if (own && i < ownCount)
                 {
-                    if (i < ownCount) matches.Add(i);
+                    matches.Add(i);
                     continue;
                 }
                 string name = labels[i], number = null;
@@ -2553,6 +2553,9 @@ namespace CIM2.Bus
                 }
                 else if (!defaults && binding.CopySourceNumbers != null && i - ownCount < binding.CopySourceNumbers.Length)
                     number = binding.CopySourceNumbers[i - ownCount];
+                // Different modes number their lines independently. An exact
+                // match on our own number must not mask another line with it.
+                if (own && !IsExactLine(query, name, number)) continue;
                 string key = SearchKey(name) + " " + SearchKey(number);
                 bool matched = true;
                 foreach (string word in words)
@@ -2576,7 +2579,9 @@ namespace CIM2.Bus
         {
             var key = new StringBuilder();
             string value = (text ?? String.Empty).Normalize(NormalizationForm.FormKC).ToUpperInvariant()
-                .Replace("无轨电车", "无轨").Replace("無軌電車", "无轨").Replace("线路", "").Replace("線路", "").Replace("路", "");
+                .Replace("无轨电车", "无轨").Replace("無軌電車", "无轨")
+                .Replace("有轨电车", "有轨").Replace("有軌電車", "有轨")
+                .Replace("线路", "").Replace("線路", "").Replace("路", "");
             foreach (char c in value)
                 if (Char.IsLetterOrDigit(c)) key.Append(c);
             return key.ToString();

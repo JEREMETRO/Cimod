@@ -187,8 +187,8 @@ def _install_hooks(module,helpers):
     copy=targets['TimetableDialog.OnCopyTimetable'];native=copy.Body.Instructions[0]
     _prepend(copy,[I.Create(O.Ldarg_0),I.Create(O.Call,_member(helpers,'BusGameAdapter','CanCopyLegacyTable')),I.Create(O.Brtrue,native),I.Create(O.Ret)])
     spawn=targets['LineData.TickVehicleSpawning'];native=spawn.Body.Instructions[0]
-    # Preserve native timing, equipment checks and depot selection. Only exclude
-    # a continuation candidate whose physical remaining distance predicts a fault.
+    # Keep native timing, equipment checks and depot selection. Predict faults
+    # during candidate selection and check platform priority once on acceptance.
     from Mono.Cecil import ArrayType
     from Mono.Cecil.Cil import VariableDefinition
     matches=[i for i in spawn.Body.Instructions
@@ -205,6 +205,29 @@ def _install_hooks(module,helpers):
                I.Create(O.Ldloca,distances),I.Create(O.Call,_member(helpers,'BusVehicleCondition','AllowsContinuation')),
                I.Create(O.Brfalse,gate.Operand)):
         spawn.Body.GetILProcessor().InsertBefore(accept,op)
+    # The final ETA rejection goes to the native depot lead-time check. Reuse
+    # that branch without claiming this slot or changing the pending timetable.
+    reservations=[i for i in spawn.Body.Instructions if i.OpCode==O.Stfld and
+                  str(i.Operand)=='System.Int64 LineData/Vehicle::m_nextDeparture' and
+                  i.Previous.OpCode==O.Ldfld and str(i.Previous.Operand)=='System.Int64 LineData::m_nextDeparture']
+    if len(reservations)!=1:
+        raise ValueError('Unknown native loop reservation write')
+    claim=reservations[0].Previous.Previous.Previous
+    window=claim.Previous
+    if not (claim.OpCode in (O.Ldloc,O.Ldloc_S) and claim.Operand==spawn.Body.Variables[13] and
+            claim.Next.OpCode==O.Ldarg_0 and window.OpCode in (O.Bge,O.Bge_S) and
+            window.Operand.OpCode==O.Ldarg_0 and str(window.Operand.Next.Operand)=='System.Int64 LineData::m_nextDeparture'):
+        raise ValueError('Unknown native loop reservation fallback')
+    arrivals=[i for i in spawn.Body.Instructions if i.OpCode in (O.Ldloc,O.Ldloc_S) and
+              i.Operand==spawn.Body.Variables[17] and i.Next.OpCode==O.Sub and
+              str(i.Previous.Operand)=='System.Int64 LineData::m_nextDeparture']
+    if len(arrivals)!=1 or str(arrivals[0].Operand.VariableType)!='System.Int64':
+        raise ValueError('Unknown native loop arrival estimate')
+    for op in (I.Create(O.Ldarg_0),I.Create(O.Ldloc,claim.Operand),
+               I.Create(O.Ldloc,spawn.Body.Variables[9]),I.Create(O.Ldloc,spawn.Body.Variables[10]),
+               I.Create(O.Ldloc,arrivals[0].Operand),I.Create(O.Ldloc,distances),
+               I.Create(O.Call,_member(helpers,'BusDualDispatch','CanReserveLoop')),I.Create(O.Brfalse,window.Operand)):
+        spawn.Body.GetILProcessor().InsertBefore(claim,op)
     _prepend(spawn,[I.Create(O.Ldarg_0),I.Create(O.Call,_member(helpers,'BusGameAdapter','EnsureRegistered')),
         I.Create(O.Ldarg_0),I.Create(O.Call,_member(helpers,'BusDualDispatch','TryTickSpawning')),I.Create(O.Brfalse,native),I.Create(O.Ret)])
     # Hook the stable empty-stack transition after native unloading, before advance.

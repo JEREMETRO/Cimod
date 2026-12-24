@@ -8,7 +8,8 @@ public static partial class CIM2HiDpiV1
     private static bool WindowInitialized,WindowFullscreen,WindowDirty=true,WindowHaveStyle,WindowRequestPending;
     private static int WindowStyle,WindowPoll,WindowScreenW,WindowScreenH,WindowRefresh;
     private static int WindowRequestedW,WindowRequestedH;
-    private static int WindowRequestFrame;
+    private static int WindowRequestFrame,WindowReplyW,WindowReplyH,WindowReplySince,WindowReplySamples,WindowReplyFrame;
+    private static int WindowFitW,WindowFitH,WindowFrameW,WindowFrameH,WindowCorrections;
     private static int WindowMonitorL,WindowMonitorT,WindowMonitorR,WindowMonitorB;
     private static int WindowWorkL,WindowWorkT,WindowWorkR,WindowWorkB;
     private static IntPtr WindowOwner;
@@ -47,8 +48,29 @@ public static partial class CIM2HiDpiV1
         // client rectangle. The old player completes this request asynchronously.
         WindowRequestPending=replacePending||Screen.fullScreen||Screen.width!=WindowRequestedW||Screen.height!=WindowRequestedH;
         if(!WindowRequestPending)return;
-        WindowRequestFrame=Time.frameCount;
+        WindowScreenW=Screen.width;WindowScreenH=Screen.height;
+        WindowRequestFrame=Time.frameCount;WindowReplySamples=0;
         Screen.SetResolution(WindowRequestedW,WindowRequestedH,false,WindowRefresh);
+    }
+
+    // The player can cap a windowed backbuffer without ever acknowledging
+    // the requested size. Never interpret the unchanged pre-request frame,
+    // a minimized window or several calls in one frame as an acknowledgement.
+    private static bool WindowSmallerReply(int now)
+    {
+        int width=Screen.width,height=Screen.height,frame=Time.frameCount;
+        if(WindowFullscreen||width<=0||height<=0||width>WindowRequestedW||height>WindowRequestedH||
+            (width==WindowScreenW&&height==WindowScreenH)){WindowReplySamples=0;return false;}
+        if(WindowReplySamples==0||width!=WindowReplyW||height!=WindowReplyH)
+        {WindowReplySince=now;WindowReplyW=width;WindowReplyH=height;WindowReplySamples=0;}
+        if(WindowReplySamples==0||frame!=WindowReplyFrame){WindowReplySamples++;WindowReplyFrame=frame;}
+        return WindowReplySamples>=3&&unchecked((uint)(now-WindowReplySince))>=500;
+    }
+
+    private static bool WindowSameArea(int l,int t,int r,int b,int ml,int mt,int mr,int mb)
+    {
+        return l==WindowWorkL&&t==WindowWorkT&&r==WindowWorkR&&b==WindowWorkB&&
+            ml==WindowMonitorL&&mt==WindowMonitorT&&mr==WindowMonitorR&&mb==WindowMonitorB;
     }
 
     private static IntPtr WindowFind()
@@ -61,7 +83,10 @@ public static partial class CIM2HiDpiV1
 
     public static void DisplaySetResolution(int width,int height,bool fullscreen,int refresh)
     {
+        bool sameMode=WindowInitialized&&WindowFullscreen==fullscreen&&WindowRefresh==refresh;
+        bool reuse=sameMode&&!fullscreen&&!WindowRequestPending;
         Application.runInBackground=true;WindowInitialized=true;WindowFullscreen=fullscreen;WindowRefresh=refresh;WindowDirty=true;
+        WindowCorrections=0;
         IntPtr window=WindowFind();
         int x,y,w,h,cw,ch,l,t,r,b,ml,mt,mr,mb;
         if(window!=IntPtr.Zero&&!IsIconic(window))
@@ -77,16 +102,24 @@ public static partial class CIM2HiDpiV1
             if(WindowRead(window,out x,out y,out w,out h,out cw,out ch,out l,out t,out r,out b,out ml,out mt,out mr,out mb))
             {
                 if(fullscreen){width=mr-ml;height=mb-mt;}
-                else WindowConstrain(ref x,ref y,ref width,ref height,l,t,r,b,Math.Max(0,w-cw),Math.Max(0,h-ch));
+                else if(WindowConstrain(ref x,ref y,ref width,ref height,l,t,r,b,Math.Max(0,w-cw),Math.Max(0,h-ch)))
+                {
+                    // Reapplying the same fitted choice should not reset the device
+                    // when the last negotiation settled on a slightly smaller size.
+                    bool same=reuse&&width==WindowFitW&&height==WindowFitH&&WindowSameArea(l,t,r,b,ml,mt,mr,mb)&&
+                        w-cw==WindowFrameW&&h-ch==WindowFrameH&&Screen.width==WindowRequestedW&&Screen.height==WindowRequestedH;
+                    WindowFitW=width;WindowFitH=height;
+                    if(same){width=WindowRequestedW;height=WindowRequestedH;}
+                }
             }
         }
+        if(sameMode&&WindowRequestPending&&width==WindowRequestedW&&height==WindowRequestedH)return;
         WindowSubmit(width,height);
-        WindowScreenW=Screen.width;WindowScreenH=Screen.height;
     }
 
     private static void WindowCaptureStyle(IntPtr window)
     {
-        if(WindowOwner!=window){WindowOwner=window;WindowHaveStyle=false;WindowDirty=true;}
+        if(WindowOwner!=window){WindowOwner=window;WindowHaveStyle=false;WindowDirty=true;WindowFitW=0;WindowCorrections=0;}
         if(!WindowHaveStyle)
         {
             WindowHaveStyle=WindowStyleRead(window,out WindowStyle);
@@ -100,13 +133,19 @@ public static partial class CIM2HiDpiV1
     public static void WindowTick()
     {
         if(!WindowInitialized)return;
+        int now=Environment.TickCount;
         if(WindowRequestPending)
         {
-            if(Time.frameCount==WindowRequestFrame||Screen.fullScreen||
-                Screen.width!=WindowRequestedW||Screen.height!=WindowRequestedH)return;
+            if(Time.frameCount==WindowRequestFrame||Screen.fullScreen)return;
+            if(Screen.width!=WindowRequestedW||Screen.height!=WindowRequestedH)
+            {
+                if(!WindowSmallerReply(now))return;
+                IntPtr owner=WindowFind();
+                if(owner==IntPtr.Zero||IsIconic(owner)){WindowReplySamples=0;return;}
+                WindowRequestedW=Screen.width;WindowRequestedH=Screen.height;
+            }
             WindowRequestPending=false;WindowDirty=true;
         }
-        int now=Environment.TickCount;
         if(!WindowDirty&&WindowScreenW==Screen.width&&WindowScreenH==Screen.height&&unchecked((uint)(now-WindowPoll))<500)return;
         WindowPoll=now;
         try
@@ -118,11 +157,17 @@ public static partial class CIM2HiDpiV1
             // Native shortcuts/intermediate state never express a change of the
             // saved visual checkbox. Reassert windowed using the current intent.
             if(Screen.fullScreen){WindowSubmit(WindowRequestedW,WindowRequestedH);return;}
-            bool monitorChanged=ml!=WindowMonitorL||mt!=WindowMonitorT||mr!=WindowMonitorR||mb!=WindowMonitorB;
+            bool areaChanged=!WindowSameArea(l,t,r,b,ml,mt,mr,mb);
             bool geometryChanged=cw!=Screen.width||ch!=Screen.height||
                 (WindowFullscreen?(x!=ml||y!=mt||w!=mr-ml||h!=mb-mt):(x<l||y<t||(long)x+w>r||(long)y+h>b));
-            bool changed=WindowDirty||monitorChanged||geometryChanged||l!=WindowWorkL||t!=WindowWorkT||r!=WindowWorkR||b!=WindowWorkB||WindowScreenW!=Screen.width||WindowScreenH!=Screen.height;
+            bool changed=WindowDirty||areaChanged||geometryChanged||WindowScreenW!=Screen.width||WindowScreenH!=Screen.height;
             if(!changed)return;
+            if(areaChanged)
+            {
+                WindowCorrections=0;
+                WindowMonitorL=ml;WindowMonitorT=mt;WindowMonitorR=mr;WindowMonitorB=mb;
+                WindowWorkL=l;WindowWorkT=t;WindowWorkR=r;WindowWorkB=b;
+            }
             if(WindowFullscreen)
             {
                 if(mr<=ml||mb<=mt)return;
@@ -148,13 +193,35 @@ public static partial class CIM2HiDpiV1
                 // A fit changes the render target first. Only after Unity has
                 // acknowledged it may HWND be sized to that CLIENT + frame.
                 if(nw!=WindowRequestedW||nh!=WindowRequestedH){WindowSubmit(nw,nh);return;}
-                if((nx!=x||ny!=y||nw!=cw||nh!=ch||WindowDirty)&&!WindowPosition(window,nx,ny,nw+fw,nh+fh))return;
+                if(WindowCorrections>2&&(cw!=nw||ch!=nh)){WindowDirty=false;return;}
+                // Win32 may also update Screen itself. If a previously aligned
+                // edge has grown since the last poll, handle that reply below
+                // before issuing another identical size at the same edge.
+                bool grew=!areaChanged&&WindowScreenW==nw&&WindowScreenH==nh&&
+                    ((cw>nw&&nw+fw==r-l)||(ch>nh&&nh+fh==b-t));
+                if(nw==cw&&nh==ch)
+                {
+                    if((nx!=x||ny!=y)&&!WindowMove(window,nx,ny))return;
+                }
+                else if(!grew&&!WindowPosition(window,nx,ny,nw+fw,nh+fh))return;
             }
             if(!WindowRead(window,out x,out y,out w,out h,out cw,out ch,out l,out t,out r,out b,out ml,out mt,out mr,out mb))return;
-            if(cw!=Screen.width||ch!=Screen.height){WindowSubmit(cw,ch);return;}
+            if(cw!=Screen.width||ch!=Screen.height||
+                (!WindowFullscreen&&(cw!=WindowRequestedW||ch!=WindowRequestedH)))
+            {
+                if(!WindowFullscreen)
+                {
+                    // A rounded-up frame at the work-area edge cannot be used
+                    // as the next target: the next fit would undo the resize.
+                    // Back off only the measured excess on the affected axis.
+                    if(++WindowCorrections>2){WindowDirty=false;WindowScreenW=Screen.width;WindowScreenH=Screen.height;return;}
+                    if(cw>WindowRequestedW&&w>r-l)cw=Math.Max(1,WindowRequestedW-(w-(r-l)));
+                    if(ch>WindowRequestedH&&h>b-t)ch=Math.Max(1,WindowRequestedH-(h-(b-t)));
+                }
+                WindowSubmit(cw,ch);return;
+            }
+            WindowCorrections=0;WindowFrameW=w-cw;WindowFrameH=h-ch;
             WindowSettings();
-            WindowMonitorL=ml;WindowMonitorT=mt;WindowMonitorR=mr;WindowMonitorB=mb;
-            WindowWorkL=l;WindowWorkT=t;WindowWorkR=r;WindowWorkB=b;
             WindowScreenW=Screen.width;WindowScreenH=Screen.height;WindowDirty=false;
         }
         catch {WindowDirty=true;}
@@ -173,6 +240,8 @@ public static partial class CIM2HiDpiV1
     {WindowClearError(0);int old=WindowSetLong(window,-16,style);return old!=0||Marshal.GetLastWin32Error()==0;}
     private static bool WindowPosition(IntPtr window,int x,int y,int w,int h)
     {return SetWindowPos(window,IntPtr.Zero,x,y,w,h,0x0034);}// NOZORDER|NOACTIVATE|FRAMECHANGED.
+    private static bool WindowMove(IntPtr window,int x,int y)
+    {return SetWindowPos(window,IntPtr.Zero,x,y,0,0,0x0015);}// NOSIZE|NOZORDER|NOACTIVATE.
     private static bool WindowRead(IntPtr window,out int x,out int y,out int w,out int h,out int cw,out int ch,
         out int l,out int t,out int r,out int b,out int ml,out int mt,out int mr,out int mb)
     {

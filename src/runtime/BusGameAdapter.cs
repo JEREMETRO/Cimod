@@ -46,6 +46,15 @@ namespace CIM2.Bus
                 String.Equals(first.m_type.m_id, second.m_type.m_id, StringComparison.Ordinal);
         }
 
+        // Copying times does not move vehicles or share a depot. Only the
+        // source has to be complete. The target may still have no stops.
+        private static bool CanCopySchedule(LineData target, LineData source)
+        {
+            return CanEditLine(target) && CanEditLine(source) && source.m_complete &&
+                source.m_objectID != target.m_objectID && target.m_owner != null &&
+                source.m_owner == target.m_owner && Object.ReferenceEquals(source.m_gameState, target.m_gameState);
+        }
+
         // Bound to SessionData's original flag in the patched game assembly.
         public static bool IsMultiplayer() { return false; }
 
@@ -516,6 +525,29 @@ namespace CIM2.Bus
             return FromWeeks(down, up);
         }
 
+        private static BusTimetableCopySource CopySchedule(LineData target, LineData source, bool dual)
+        {
+            if (!CanCopySchedule(target, source)) return null;
+            // A dual preset can be opened even from a single-depot line.
+            var draft = CopySource(source, dual || BusDualDispatch.SecondaryIndex(source) >= 0);
+            if (!SameTransportType(target, source))
+            {
+                ClearTrainConfigurations(draft.Down);
+                ClearTrainConfigurations(draft.Up);
+            }
+            return draft;
+        }
+
+        private static void ClearTrainConfigurations(ServicePeriod[][] week)
+        {
+            // DaySchedule.Periods returns a new array. Replace immutable
+            // periods only in that detached copy, never in the live schedule.
+            if (week == null) return;
+            foreach (ServicePeriod[] day in week)
+                for (int i = 0; i < day.Length; i++)
+                    day[i] = day[i].WithoutTrainConfiguration();
+        }
+
         private static BusTimetableCopySource FromWeeks(DaySchedule[] down, DaySchedule[] up)
         {
             var source = new BusTimetableCopySource();
@@ -598,7 +630,7 @@ namespace CIM2.Bus
                     binding.LegacyMode = native == null ? IsCityLegacyMode(state) : native.LegacyMode;
                     var candidates = new List<LineData>();
                     for (LineData item = state.m_transportManager.m_firstLine; item != null; item = item.m_nextLine)
-                        if (item != line && SameTransportType(line, item) && item.m_complete && item.m_owner == line.m_owner)
+                        if (CanCopySchedule(line, item))
                             candidates.Add(item);
                     copyLines = candidates.ToArray();
                     binding.CopySourceNames = new string[copyLines.Length];
@@ -636,8 +668,10 @@ namespace CIM2.Bus
             {
                 string id = source.m_type.m_id;
                 string number = Convert.ToString(source.m_number, System.Globalization.CultureInfo.InvariantCulture);
-                string mode = id == "bus" ? "公交" : id == "trolleybus" ? "无轨" : String.Empty;
-                return number + " " + mode + number + " " +
+                string mode = id == "bus" ? "公交" : (id == "trolley" || id == "trolleybus") ? "无轨" :
+                    id == "tram" ? "有轨" : id == "metro" ? "地铁" : id == "monorail" ? "单轨" :
+                    id == "waterbus" ? "水上巴士" : String.Empty;
+                return number + " " + mode + number + " " + id + number + " " + source.m_name + " " +
                     Convert.ToString(source.m_objectID, System.Globalization.CultureInfo.InvariantCulture);
             }
 
@@ -688,9 +722,7 @@ namespace CIM2.Bus
                 state.EnterSimulationData();
                 try
                 {
-                    if (!source.m_complete || source.m_gameState != state || source.m_owner != line.m_owner ||
-                        !SameTransportType(source, line)) return null;
-                    return CopySource(source, split >= 0 || BusDualDispatch.SecondaryIndex(source) >= 0);
+                    return CopySchedule(line, source, split >= 0);
                 }
                 finally { state.ExitSimulationData(); }
             }
