@@ -9,6 +9,11 @@ public static class AccessWalkContractHarness {
  static Type walk,arrival;
  static void Check(bool ok,string message){if(!ok)throw new Exception(message);}
  static object New(string type){return FormatterServices.GetUninitializedObject(game.GetType(type,true));}
+ static MethodInfo AccessFactory(Type driver){
+  Type end=driver.GetNestedType("End",F);
+  var method=driver.GetMethod("AccessTicket",F,null,new Type[]{end,end,typeof(ulong),typeof(bool)},null);
+  Check(method!=null,"Missing four-argument endpoint ticket");return method;
+ }
  static FieldInfo Field(object obj,string name){for(Type t=obj.GetType();t!=null;t=t.BaseType){var f=t.GetField(name,F);if(f!=null)return f;}throw new Exception(name);}
  static void Set(object obj,string field,object value){Field(obj,field).SetValue(obj,value);}
  static object Call(Type t,string method,params object[] args){var m=t.GetMethod(method,F);Check(m!=null,"Missing "+t.Name+"."+method);return m.Invoke(null,args);}
@@ -21,12 +26,41 @@ public static class AccessWalkContractHarness {
   var a=New("PathManager+PathFindAction");foreach(string n in new[]{"m_startSegments","m_endSegments"})
    Set(a,n,Array.CreateInstance(Field(a,n).FieldType.GetElementType(),0));return a;
  }
+ static object PendingHeapRequest(long order){
+  var binding=FormatterServices.GetUninitializedObject(walk.GetNestedType("AccessBinding",F));
+  var request=FormatterServices.GetUninitializedObject(walk.GetNestedType("AccessRequest",F));
+  Set(binding,"QueueOrder",order);Set(request,"Binding",binding);Set(request,"PendingIndex",-1);
+  return request;
+ }
+ static void PendingHeapOrder(){
+  const int count=769;
+  var requests=new object[count+1];
+  var heap=(System.Collections.IList)walk.GetField("pendingAccess",F).GetValue(null);
+  Check(heap.Count==0,"Pending heap fixture must start empty");
+  for(int order=count;order>0;order--){
+   requests[order]=PendingHeapRequest(order);Call(walk,"AddPending",requests[order]);
+  }
+  for(int order=3;order<count;order+=3){
+   var retired=requests[order];Call(walk,"RemovePending",retired);
+   Check((int)Field(retired,"PendingIndex").GetValue(retired)==-1,"Retired request retained heap index");
+   var replacement=PendingHeapRequest(order);requests[order]=replacement;Call(walk,"AddPending",replacement);
+   // Simulate a stale reference to the slot now held by the newer generation.
+   Set(retired,"PendingIndex",Field(replacement,"PendingIndex").GetValue(replacement));
+   Call(walk,"RemovePending",retired);
+   Check(heap.Count==count,"Closing a stale request removed its replacement");
+  }
+  for(int order=1;order<=count;order++){
+   Check(Object.ReferenceEquals(heap[0],requests[order]),"Pending requests lost their original order");
+   Call(walk,"RemovePending",requests[order]);
+   Check(heap.Count==count-order,"Pending heap count diverged while draining");
+  }
+ }
  static void SynchronousAccessBudget(object state){
   var driverType=walk.GetNestedType("NativeLayerWalkDriver",F);
   var driver=FormatterServices.GetUninitializedObject(driverType);
   var end=FormatterServices.GetUninitializedObject(driverType.GetNestedType("End",F));
   var door=Field(end,"Door").GetValue(end);Set(door,"x",1024);Set(end,"Door",door);Set(end,"HasDoor",true);
-  var factory=driverType.GetMethod("AccessTicket",F);
+  var factory=AccessFactory(driverType);
   var ticket=factory.Invoke(driver,new object[]{end,end,1337UL,false});
   var offline=factory.Invoke(driver,new object[]{end,end,1337UL,true});
   var transfer=driverType.GetMethod("Submit",F).Invoke(driver,new object[]{0});
@@ -481,7 +515,7 @@ public static class AccessWalkContractHarness {
   for(int i=0;i<12;i++)held.Add(Action());
   var kind=walk.GetNestedType("NativeLayerWalkDriver",F);var stops=Array.CreateInstance(game.GetType("IStopData",true),0);
   var driver=Activator.CreateInstance(kind,new object[]{state,stops,stops,lease,20});
-  var factory=kind.GetMethod("AccessTicket",F);var advance=kind.GetMethod("Advance",F);var tick=kind.GetMethod("BeginTick",F);
+  var factory=AccessFactory(kind);var advance=kind.GetMethod("Advance",F);var tick=kind.GetMethod("BeginTick",F);
   var stalled=factory.Invoke(driver,new object[]{null,null,1337UL,false});Set(stalled,"Action",Action());object[] step={stalled,32,0,0U};
   tick.Invoke(driver,new object[]{100000});Check(advance.Invoke(driver,step).ToString()=="WaitingForRoad","Initially filled native lease did not wait");
   System.Threading.Thread.Sleep(65);
@@ -508,7 +542,7 @@ public static class AccessWalkContractHarness {
   var type=walk.GetNestedType("NativeLayerWalkDriver",F);
   var stops=Array.CreateInstance(game.GetType("IStopData",true),1);
   var driver=Activator.CreateInstance(type,new object[]{state,stops,stops,lease,20});
-  var ticket=type.GetMethod("AccessTicket",F).Invoke(driver,new object[]{null,null,1337UL,false});
+  var ticket=AccessFactory(type).Invoke(driver,new object[]{null,null,1337UL,false});
   Set(ticket,"Action",Action());var advance=type.GetMethod("Advance",F);
   var tick=type.GetMethod("BeginTick",F);
   object[] step={ticket,32,0,(uint)0};
@@ -519,6 +553,125 @@ public static class AccessWalkContractHarness {
   Check(advance.Invoke(driver,step).ToString()=="WaitingForRoad" && (int)Field(ticket,"Phase").GetValue(ticket)==3,"Released lease did not admit ticket");
   System.Threading.Thread.Sleep(60);tick.Invoke(driver,new object[]{100000});
   Check(advance.Invoke(driver,step).ToString()=="Failed","Submitted and unready road work did not expire");
+ }
+ static void ColdAccessFrames(object state){
+  // The first action may exhaust its slice compiling the CLR path. Check
+  // cold delivery separately before measuring the order of ready work.
+  object h=null;
+  for(int i=0;i<64 && h==null;i++){Call(walk,"Frame",state);h=Call(walk,"GameWalkHandle",state);}
+  Check(h!=null,"Cold world did not become ready");
+  var actions=new object[32];var done=new bool[actions.Length];var b=Building(state);
+  for(int i=0;i<actions.Length;i++){
+   var a=actions[i]=Action();Call(walk,"BindAccessEndpoints",a,b,b,0,1337UL);
+   Check((int)Call(walk,"GameAccessView",h,a,null,null)==0,"Cold request did not queue");
+  }
+  int count=0,first=-1;object[] wake={state,false};
+  for(int frame=0;frame<64 && count<actions.Length;frame++){
+   Call(walk,"Frame",state);
+   object a;
+   while((a=Call(walk,"TakeWake",wake))!=null){
+    int i=Array.IndexOf(actions,a);
+    Check(i>=0 && !done[i] && (bool)wake[1],"Cold request duplicated or invalid");
+    Check((int)Call(walk,"GameAccessView",h,a,null,null)==1,"Cold request woke before completion");
+    if(count==0)first=i;
+    done[i]=true;count++;
+   }
+  }
+  Check(count==actions.Length,"Lost a request in the cold cohort");
+  Call(walk,"Frame",state);
+  Check(Call(walk,"TakeWake",wake)==null,"Cold request redelivered after draining");
+  foreach(var a in actions)Call(walk,"ForgetAccess",a);
+  Console.WriteLine("Cold access first index={0}, ready exactly once={1}",first,count);
+ }
+ static void AccessWaitingFrames(object state,bool optimized){
+  Check((bool)walk.GetField("OptimizeAccessWait",F).GetValue(null)==optimized,"Access wait toggle did not follow the installed helper");
+  ColdAccessFrames(state);
+  object preparation=null;
+  for(int frame=0;frame<64 && preparation==null;frame++){
+   Call(walk,"Frame",state);preparation=Call(walk,"GameWalkHandle",state);
+  }
+  Check(preparation!=null,"Access wait fixture could not prepare the world");
+  var lease=Field(preparation,"Queue").GetValue(preparation);
+  var polls=lease.GetType().GetField("FixturePolls",F);
+  var requests=new object[32];var building=Building(state);
+  for(int i=0;i<requests.Length;i++){
+   requests[i]=Action();Call(walk,"BindAccessEndpoints",requests[i],building,building,0,1337UL);
+   Check((int)Call(walk,"GameAccessView",preparation,requests[i],null,null)==0,"Access wait fixture could not queue");
+  }
+  int completed=0;bool multiple=false;
+  for(int frame=0;frame<64 && completed<requests.Length;frame++){
+   int before=(int)polls.GetValue(null),oldCompleted=completed;
+   Call(walk,"Frame",state);
+   object awake;object[] wake={state,false};
+   while((awake=Call(walk,"TakeWake",wake))!=null){
+    Check(completed<requests.Length && Object.ReferenceEquals(awake,requests[completed]) && (bool)wake[1],
+     "Access delivery mismatch at frame "+frame+" expected="+completed+" actual="+Array.IndexOf(requests,awake)+" valid="+wake[1]);
+    completed++;
+   }
+   int count=(int)polls.GetValue(null)-before,finished=completed-oldCompleted;
+   if(optimized)Check(count<=1 && (finished==0 || count==1),"Bookkeeping was not shared within the access frame");
+   else Check(count>=finished,"The disabled access path skipped an original lease sweep");
+   multiple|=finished>1;
+  }
+  Check(completed==requests.Length && multiple,"No access frame handled multiple requests");
+  foreach(var request in requests)Call(walk,"ForgetAccess",request);
+
+  var cache=walk.GetNestedType("AccessStore",F);var measurement=walk.GetNestedType("Measurement",F);
+  var touch=cache.GetMethod("Cache",F);
+  var offline=Call(walk,"BeginOfflineWalkTiming",state);
+  foreach(object handle in new[]{preparation,offline}){
+   var store=Activator.CreateInstance(cache,new[]{handle});
+   var first=Activator.CreateInstance(measurement,true);var second=Activator.CreateInstance(measurement,true);
+   Set(first,"Trace",Array.CreateInstance(game.GetType("FixedVector3D",true),2));
+   touch.Invoke(store,new[]{first});touch.Invoke(store,new[]{second});
+   var node=Field(first,"Cached").GetValue(first);
+   touch.Invoke(store,new[]{first});var last=Field(first,"Cached").GetValue(first);
+   var recent=Field(store,"Recent").GetValue(store);
+   Check(Object.ReferenceEquals(node,last)==(optimized && Object.ReferenceEquals(handle,preparation)) &&
+    Object.ReferenceEquals(recent.GetType().GetProperty("Last").GetValue(recent,null),last) &&
+    (int)Field(store,"TracePoints").GetValue(store)==2,"Walk cache promotion changed node policy, order or trace accounting");
+  }
+  Call(walk,"EndOfflineWalkTiming",offline);
+  if(optimized) NativeAccessReadiness(state,lease,polls);
+  Call(walk,"WorldEnded",state);
+ }
+ static void NativeAccessReadiness(object state,object lease,FieldInfo polls){
+  var type=walk.GetNestedType("NativeLayerWalkDriver",F);
+  var stops=Array.CreateInstance(game.GetType("IStopData",true),0);
+  var driver=Activator.CreateInstance(type,new object[]{state,stops,stops,lease,30000});
+  var start=lease.GetType().GetMethod("StartAccessFrame",F);var tick=type.GetMethod("BeginAccessTick",F);
+  var factory=AccessFactory(type);var advance=type.GetMethod("Advance",F);
+  var action=Action();var held=(System.Collections.IList)Field(lease,"inflight").GetValue(lease);held.Add(action);
+  var part=New("RoadPathSegment");Set(part,"m_road",New("RoadData"));
+  Set(action,"m_result",Items(game.GetType("PathManager+Segment"),part));
+  var ticket=factory.Invoke(driver,new object[]{null,null,1337UL,false});
+  Set(ticket,"Action",action);Set(ticket,"Phase",3);Set(ticket,"SubmittedAt",System.Diagnostics.Stopwatch.GetTimestamp());
+  object[] args={ticket,1,0,0U};int before=(int)polls.GetValue(null);
+  using(var entered=new System.Threading.ManualResetEvent(false))
+  using(var release=new System.Threading.ManualResetEvent(false)){
+   var owner=new System.Threading.Thread(delegate(){lock(action){entered.Set();release.WaitOne();Set(action,"m_ready",true);}});
+   owner.Start();
+   try{
+    Check(entered.WaitOne(5000),"Native readiness contention fixture did not start");
+    start.Invoke(lease,null);tick.Invoke(driver,new object[]{100000});
+    Check(advance.Invoke(driver,args).ToString()=="WaitingForRoad" && held.Count==1,
+     "A locked native action was consumed or released");
+   }finally{release.Set();owner.Join();}
+  }
+  // The completion arrives after this frame's sweep. The direct ready test still wins over expiry.
+  Set(ticket,"SubmittedAt",System.Diagnostics.Stopwatch.GetTimestamp()-31L*System.Diagnostics.Stopwatch.Frequency);
+  tick.Invoke(driver,new object[]{100000});
+  Check(advance.Invoke(driver,args).ToString()=="Integrating" && (int)args[2]==1 &&
+   (int)polls.GetValue(null)==before+1 && held.Count==1,"Same-frame native readiness or its deadline precedence changed");
+  start.Invoke(lease,null);tick.Invoke(driver,new object[]{100000});
+  Check(held.Count==0 && (int)polls.GetValue(null)==before+2,"A completed road lease survived the next frame");
+  var manager=New("PathManager");var layer=New("PathManager+Layer");Set(layer,"m_queueLock",new object());
+  var layers=Array.CreateInstance(layer.GetType(),3);layers.SetValue(layer,2);Set(manager,"m_layers",layers);Set(state,"m_pathManager",manager);
+  int ceiling=(int)Field(lease,"ceiling").GetValue(lease);
+  for(int i=0;i<ceiling;i++)held.Add(Action());
+  var blocked=factory.Invoke(driver,new object[]{null,null,1337UL,false});Set(blocked,"Action",Action());args[0]=blocked;
+  Check(advance.Invoke(driver,args).ToString()=="WaitingForRoad" && held.Count==ceiling &&
+   (int)polls.GetValue(null)==before+3,"At-capacity submission lost its native rescan or changed the road ceiling");
  }
  static object TimedWork(object state,int pops){
   var work=Activator.CreateInstance(arrival.GetNestedType("TimedSearchWork",F),true);
@@ -573,7 +726,8 @@ public static class AccessWalkContractHarness {
    arrival=(split?Assembly.LoadFrom(args[3]):game).GetType("CIM2ArrivalMargin",true);
    var state=NewWorld();
    if(args.Length==3 && args[2]=="--anchor-cache"){BuildingAnchorReuse(state);Console.WriteLine("Building anchors reused within each request");return 0;}
-   if(args.Length==3 && args[2]=="--retained"){RetainedFrame(state);ActiveAccessCohort(state);AccessExpiryAndEpoch(state);ActiveBeforeExpiredWaiters(state,1);ActiveBeforeExpiredWaiters(state,128);LiveRefillWithBusyFrame(state);SynchronousAccessBudget(state);Console.WriteLine("Retained FIFO queue, admission, expiry and epoch lifecycle passed");return 0;}
+   if(args.Length==3 && args[2].StartsWith("--access-wait-")){AccessWaitingFrames(state,args[2]=="--access-wait-on");Console.WriteLine("Access lease sweeps, native readiness and cache reuse passed");return 0;}
+   if(args.Length==3 && args[2]=="--retained"){PendingHeapOrder();RetainedFrame(state);ActiveAccessCohort(state);AccessExpiryAndEpoch(state);ActiveBeforeExpiredWaiters(state,1);ActiveBeforeExpiredWaiters(state,128);LiveRefillWithBusyFrame(state);SynchronousAccessBudget(state);Console.WriteLine("Retained FIFO queue, admission, expiry and epoch lifecycle passed");return 0;}
    if(args.Length==3 && args[2]=="--access-phases"){AccessPhaseKeepsOwner(state);StageReadyAndFiniteFlow(state);ReadyAtDeadlineChecksPose(state,false,false);ReadyAtDeadlineChecksPose(state,true,false);ReadyAtDeadlineChecksPose(state,false,true);NativeLeaseProgress(state);FailedWalkPreparationWakesTransit(state);Console.WriteLine("Stage-aware access lifetime passed");return 0;}
    Timing(state,split);
    Check(walk.GetMethod("BeginOfflineAccessWalk",F)!=null && arrival.GetMethod("InspectTimedChoicesV3",F)!=null,"No endpoint-specific physical walk contract before candidate search");

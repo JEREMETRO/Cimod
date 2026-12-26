@@ -82,16 +82,16 @@ def current():
         serialized.Dispose()
     records = []
     for platform in ('x86', 'x64'):
-        records.append(execute(compile_harness(platform), target, 'all', 'all'))
+        records.append(execute(compile_harness(platform), target, 'CIM2_PathWithinMaxLines', 'all'))
     ok = all(record['exit_code'] == 0 for record in records)
-    report = dict(ok=ok, scope='Generated shared/P0/P1 helper CLR liveness and line-count semantics; no native game launch',
+    report = dict(ok=ok, scope='Generated shared line-limit helper CLR liveness and line-count semantics; no native game launch',
                   dll_sha256=digest(target), original_shared_digest=original_digest,
                   removed_shared_digest=restored_digest, results=records,
                   source_sha256={name: digest(ROOT / 'src' / name) for name in
                                  ('simulation_optimization.py', 'simulation_path_liveness.py', 'simulation_path_liveness_harness.cs')})
     (OUT / 'current-result.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
     assert ok, 'Generated helper liveness regression failed; see current-result.json'
-    print('PASS generated shared/P0/P1 path liveness, exact uninstall digest and x86/x64 CLR', flush=True)
+    print('PASS generated shared path liveness, exact uninstall digest and x86/x64 CLR', flush=True)
 
 
 if __name__ == '__main__':

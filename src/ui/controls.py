@@ -2,7 +2,7 @@
 from __future__ import annotations
 from PySide6.QtCore import Qt, Signal, QSignalBlocker
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFormLayout, QFrame, QLabel, QLineEdit,
+    QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QScrollArea, QToolButton, QVBoxLayout, QWidget, QPushButton,
 )
 from application.editor_session import EditorSession
@@ -86,12 +86,18 @@ class PageBase(QWidget):
         self.scroll.viewport().setAutoFillBackground(False)
         self._root.addWidget(self.scroll, 1)
 
-    def add_field(self, key: str, form: QFormLayout, help_text: str = '') -> QWidget:
+    def add_field(self, key: str, form: QFormLayout, help_text: str = '', *, indent=0) -> QWidget:
         spec = FIELDS[key]
         field_label = None
         if spec.kind == 'boolean':
             widget = QCheckBox(spec.label)
-            form.addRow(widget)
+            if indent:
+                row = QHBoxLayout()
+                row.setContentsMargins(indent, 0, 0, 0)
+                row.addWidget(widget)
+                form.addRow(row)
+            else:
+                form.addRow(widget)
             widget.toggled.connect(lambda value, k=key: self.edit_field(k, value))
         elif spec.kind == 'choice':
             widget = QComboBox()

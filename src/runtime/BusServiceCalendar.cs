@@ -152,6 +152,39 @@ namespace CIM2.Bus
                 UpdateVehicleRows(HeadwaySourceRows, preferSize, trainConfiguration));
         }
 
+        // Vehicle sizes 0..3 are shared. A custom consist is local to the
+        // original mode, including rows retained for a later headway edit.
+        internal ServicePeriod WithoutTrainConfiguration()
+        {
+            int size = PreferSize >= 0 && PreferSize <= 3 ? PreferSize : 0;
+            LegacyDeparture[] rows = WithoutTrainConfigurations(ImportedRows);
+            LegacyDeparture[] pattern = WithoutTrainConfigurations(VehiclePattern);
+            LegacyDeparture[] original = WithoutTrainConfigurations(HeadwaySourceRows);
+            if (size == PreferSize && TrainConfiguration == 0 && rows == ImportedRows &&
+                pattern == VehiclePattern && original == HeadwaySourceRows) return this;
+            var result = new ServicePeriod(StartTicks, EndTicks, IntervalMinutes, size, 0, rows, pattern, original);
+            // A pattern made up of different custom consists can become uniform.
+            // The save format represents uniform periods without a pattern.
+            if (pattern != null && !result.HasMixedVehiclePreferences)
+                return Exact(StartTicks, EndTicks, IntervalMinutes, size, 0);
+            return result;
+        }
+
+        private static LegacyDeparture[] WithoutTrainConfigurations(LegacyDeparture[] rows)
+        {
+            if (rows == null) return null;
+            LegacyDeparture[] result = rows;
+            for (int i = 0; i < rows.Length; i++)
+            {
+                LegacyDeparture row = rows[i];
+                int size = row.PreferSize >= 0 && row.PreferSize <= 3 ? row.PreferSize : 0;
+                if (row.TrainConfiguration == 0 && row.PreferSize == size) continue;
+                if (result == rows) result = (LegacyDeparture[])rows.Clone();
+                result[i] = new LegacyDeparture(row.Ticks, size, 0, row.LegacyTableIndex);
+            }
+            return result;
+        }
+
         internal ServicePeriod WithEndOfService(long end)
         {
             return new ServicePeriod(StartTicks, end, IntervalMinutes, PreferSize, TrainConfiguration,

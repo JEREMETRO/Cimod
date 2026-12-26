@@ -20,6 +20,12 @@ before = source.read_bytes()
 (out / 'AllFeatures.dll.cim2mod.json').write_text(json.dumps({
     'base_sha256': EXPECTED_ASSEMBLY_SHA256, 'modified_sha256': '0' * 64}), encoding='utf-8')
 with patch.object(cli_smoke, 'BACKUP_ROOT', out / 'backups'):
+    try:
+        cli_smoke._unified_smoke_test(source, b'not the original game')
+    except ValueError as error:
+        assert 'original DLL' in str(error)
+    else:
+        raise AssertionError('An unverified baseline was used for the engine switch')
     result = cli_smoke._unified_smoke_test(source)
 assert source.read_bytes() == before, 'self-check modified its source DLL'
 target = Path(result['path'])
@@ -27,7 +33,7 @@ assert target.parent == out and result['sha256'] == sha256(target)
 values = result['verified_settings']
 assert all(values[key] is True for key in (
     'simulation.enabled',
-    'fixes.ui_mesh_capacity', 'fixes.object_display', 'fixes.stage_transit', 'fixes.map_recovery',
+    'fixes.ui_mesh_capacity', 'fixes.object_display', 'fixes.pov_camera', 'fixes.stage_transit', 'fixes.map_recovery',
     'fixes.multiplayer_sync', 'hidpi.enabled', 'autosave.quicksave_enabled', 'autosave.daily_enabled'))
 assert values['autosave.interval_minutes'] == 1
 assert values['autosave.city_name'] == '联合验证市'
@@ -37,6 +43,7 @@ assert meta['modified_sha256'] == result['sha256']
 from assembly_editor import AssemblyEditor
 editor = AssemblyEditor(target)
 try:
+    assert editor.pov_camera_settings() is True
     assert editor.hidpi_settings() == {'enabled': True}
 finally:
     editor.close()

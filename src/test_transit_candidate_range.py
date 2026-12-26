@@ -73,6 +73,17 @@ class CandidateRangeTests(unittest.TestCase):
             editor.close()
             meta=json.loads(target.with_suffix('.dll.cim2mod.json').read_text(encoding='utf8'))
             self.assertEqual(meta['plan_schedule']['transit_candidate_percent'],0)
+            loaded = service.inspect(target).values
+            self.assertIs(loaded['transit.actual_walk'], True)
+            self.assertIs(loaded['simulation.enabled'], False)
+            self.assertEqual(loaded['transit.time_multiplier'], 9)
+            self.assertEqual(loaded['transit.candidate_percent'], 0)
+            import dnfile
+            parsed = dnfile.dnPE(str(target))
+            try:
+                self.assertIn('CIM2WalkPreparation', {str(t.TypeName) for t in parsed.net.mdtables.TypeDef})
+            finally:
+                parsed.close()
 
     def test_invalid_setting_does_not_write(self):
         with tempfile.TemporaryDirectory() as folder:

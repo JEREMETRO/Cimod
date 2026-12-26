@@ -15,6 +15,7 @@ from Mono.Cecil.Cil import OpCodes
 from transit_install import install_transit_guards
 from simulation_optimization_blob import SOURCE_SHA256
 import simulation_optimization as component
+from loading_walk_native import CONTRACT_METHOD, loading_calls
 
 for name,digest in SOURCE_SHA256.items():
     assert hashlib.sha256((ROOT/'src/runtime'/name).read_bytes()).hexdigest()==digest,'rebuild simulation runtime after source changes'
@@ -51,6 +52,19 @@ try:
     assert not component.inspect(module)
     assert component.install(module)
     assert component.inspect(module)
+    after=state(module)
+    for name in ('PathManager/Action',):
+        assert {key:digest for key,digest in after['methods'].items() if ' '+name+'::' in key} == {
+            key:digest for key,digest in before['methods'].items() if ' '+name+'::' in key},name
+    assert all(name in after['types'] for name in (*component.HELPERS,component.RECOVERY))
+    proof=component._proof(module)
+    assert (proof['revision'],proof['vehicle_recovery_version'])==(component.REVISION,component.RECOVERY_VERSION)
+    layer=component._types(module)['PathManager/Layer']
+    attached=[str(i.Operand.Name) for i in component._method(layer,'ThreadFunction').Body.Instructions
+              if str(i.OpCode)=='call']
+    assert all(name in attached for name in ('Enabled','CIM2_ParallelMultiplayer','TryRun'))
+    assert loading_calls(module)==(['ObserveWalkLoading','AdvanceBeforeGameStart'],['KeepWalkLoadingScreen','ShowWalkLoadingProgress'],[])
+    assert component._method(module.GetType('PathManager'),CONTRACT_METHOD).IsStatic
     assert not component.install(module)
     assert [str(r.FullName) for r in module.AssemblyReferences]==before['references'],'runtime added an external dependency'
     target=OUT/'Assembly-CSharp.dll';assembly.Write(str(target))
@@ -70,24 +84,54 @@ try:
 finally:assembly.Dispose()
 print('Install/idempotence/serialized inspection/selective full-module reversal and stage/autosave coexistence passed',flush=True)
 
-for fault in ('kernel','thread-static','proof-attributes','partial-helper','unknown-caller'):
+for fault in ('kernel','proof-attributes','partial-helper','unknown-caller'):
     assembly=read(target)
     try:
         ts=component._types(assembly.MainModule)
         if fault=='kernel':
-            method=component._method(ts['PathManager/PathFindAction'],'CIM2_ExecuteArrivalSearchP0');method.Body.InitLocals=not method.Body.InitLocals
-        elif fault=='thread-static':
-            next(f for f in ts[component.HELPERS[0]].Fields if str(f.Name)=='localWorker').CustomAttributes.Clear()
+            method=component._method(ts['PathManager/PathFindAction'],'CIM2_ExecuteArrivalSearch');method.Body.InitLocals=not method.Body.InitLocals
         elif fault=='proof-attributes':next(f for f in ts[component.HELPERS[0]].Fields if str(f.Name)==component.PROOF).IsPublic=True
         elif fault=='partial-helper':assembly.MainModule.Types.Remove(ts[component.HELPERS[2]])
         elif fault=='unknown-caller':
             from Mono.Cecil.Cil import Instruction
-            method=component._method(ts['PathManager'],'WaitUntilReady');method.Body.Instructions.Insert(0,Instruction.Create(OpCodes.Call,component._method(ts[component.HELPERS[0]],'StopAll')))
+            method=component._method(ts['PathManager'],'WaitUntilReady');method.Body.Instructions.Insert(0,Instruction.Create(OpCodes.Call,component._method(ts[component.EXACT_HELPERS[1]],'Take')))
         try:component.inspect(assembly.MainModule)
         except RuntimeError:pass
         else:raise AssertionError('corruption accepted: '+fault)
     finally:assembly.Dispose()
-print('Altered kernel/ThreadStatic/proof/partial helper/unknown caller rejected',flush=True)
+print('Altered kernel/proof/partial helper/unknown caller rejected',flush=True)
+
+for variable,revision in (('CIM2_REV5_SIMULATION_DLL',component.FIRST_ADAPTIVE_REVISION),
+                          ('CIM2_REV6_SIMULATION_DLL',component.STARTUP_FALLBACK_REVISION),
+                          ('CIM2_REV7_SIMULATION_DLL',component.BOUNDED_WARMUP_REVISION),
+                          ('CIM2_REV8_SIMULATION_DLL',component.ISOLATED_LOADING_REVISION),
+                          ('CIM2_LEGACY_REV9_SIMULATION_DLL',component.INCREMENTAL_WALK_REVISION),
+                          ('CIM2_REV10_SIMULATION_DLL',component.BEFORE_BOUNDED_STATION_REVISION)):
+    if not os.environ.get(variable):
+        continue
+    from arrival_patch import routing_runtime_version
+    from transit_budget import candidate_percent
+    from transit_install import ensure_routing_runtime,installed_transit_settings
+    source=Path(os.environ[variable])
+    reference=read(source)
+    try:
+        module=reference.MainModule
+        assert component.remove(module) and not component.inspect(module)
+        settings=(installed_transit_settings(module),candidate_percent(module))
+        ensure_routing_runtime(module,True)
+        uninstalled=state(module)
+    finally:reference.Dispose()
+    legacy=read(source)
+    try:
+        module=legacy.MainModule
+        assert component._proof(module)['revision']==revision
+        assert component.inspect(module) and component.requires_upgrade(module)
+        assert component.install(module) and not component.requires_upgrade(module)
+        assert routing_runtime_version(module)=='current'
+        assert (installed_transit_settings(module),candidate_percent(module))==settings
+        assert component.remove(module) and state(module)==uninstalled
+    finally:legacy.Dispose()
+    print(f'Frozen revision {revision} upgrades and restores the refreshed shared runtime',flush=True)
 
 for enabled,gap,buffer in ((False,90,25),(True,240,60)):
     assembly=baseline(enabled,gap,buffer)

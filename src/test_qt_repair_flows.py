@@ -111,7 +111,7 @@ class QtRepairFlowTests(unittest.TestCase):
     def test_no_unapproved_repair_switches(self):
         names = {box.objectName() for box in self.page.findChildren(QCheckBox)}
         self.assertEqual(names, {'fixes.map_recovery', 'fixes.ui_mesh_capacity', 'fixes.multiplayer_sync', 'fixes.object_display',
-                                 'hidpi.enabled', 'simulation.enabled', 'simulation.x64_enabled',
+                                 'hidpi.enabled', 'fixes.pov_camera', 'simulation.enabled', 'simulation.x64_enabled',
                                  'autosave.quicksave_enabled', 'autosave.daily_enabled',
                                  'autosave.auto_city'})
 

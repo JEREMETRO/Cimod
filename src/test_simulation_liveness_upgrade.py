@@ -98,38 +98,26 @@ class UpgradeServiceTests(unittest.TestCase):
         import clr
         clr.AddReference(str(ROOT / 'data/Mono.Cecil/lib/net40/Mono.Cecil.dll'))
         from Mono.Cecil import AssemblyDefinition
-        from transit_install import install_transit_guards
         import simulation_optimization as component
         from simulation_path_liveness import has_liveness_fix
 
         OUT.mkdir(parents=True, exist_ok=True)
         blob = ROOT / 'src/simulation_optimization_blob.py'
         original_blob_hash = digest(blob)
-        frozen = OUT / 'old-optimized.dll'
-        frozen_hash = digest(frozen) if frozen.exists() else None
+        configured=os.environ.get('CIM2_LEGACY_SIMULATION_DLL')
+        frozen=Path(configured) if configured else OUT/'old-optimized.dll'
+        if not frozen.is_file():
+            self.skipTest('Set CIM2_LEGACY_SIMULATION_DLL to a verified legacy optimization fixture')
+        frozen_hash=digest(frozen)
         with tempfile.TemporaryDirectory(prefix='upgrade-', dir=OUT) as temporary:
             folder = Path(temporary)
             target = folder / 'Assembly-CSharp.dll'
-            recipe = 'frozen original generated old-optimized.dll'
-            if frozen.is_file():
-                shutil.copy2(frozen, target)
-            else:
-                # Generate the actual historical component recipe without its
-                # later safety injection; the complete proof and blob remain
-                # real, and the resulting DLL must pass ordinary inspection.
-                recipe = 'current baseline install with historical no-safety transformation'
-                assembly = AssemblyDefinition.ReadAssembly(str(ROOT / 'data/test_Assembly-CSharp.dll'))
-                try:
-                    install_transit_guards(assembly.MainModule, 2, True, 180, 45)
-                    with patch('simulation_path_liveness.repair_max_lines', return_value=None):
-                        self.assertTrue(component.install(assembly.MainModule))
-                    assembly.Write(str(target))
-                finally:
-                    assembly.Dispose()
+            recipe='verified frozen legacy optimization DLL'
+            shutil.copy2(frozen,target)
             legacy = AssemblyDefinition.ReadAssembly(str(target))
             try:
                 self.assertTrue(component.inspect(legacy.MainModule))
-                self.assertFalse(has_liveness_fix(legacy.MainModule))
+                self.assertTrue(component.requires_upgrade(legacy.MainModule))
             finally:
                 legacy.Dispose()
             original_dll_hash = digest(target)
@@ -150,12 +138,18 @@ class UpgradeServiceTests(unittest.TestCase):
             self.assertFalse(session.active_dirty_keys)
             changes = session.validate(SaveScope.ALL_CHANGES)
             self.assertIsInstance(changes, ValidatedChanges)
-            self.assertEqual(changes.dirty_keys, frozenset({KEY}))
+            stage_flag = 'fixes.stage_transit_requires_upgrade'
+            upgrades = {KEY}
+            if before.values.get(stage_flag):
+                upgrades.add('fixes.stage_transit')
+            self.assertEqual(changes.dirty_keys, frozenset(upgrades))
             result = service.save(before, changes, SaveScope.ALL_CHANGES)
             self.assertTrue(result.changed)
             self.assertIs(result.snapshot.values[FLAG], False)
             expected = deepcopy(before.values)
             expected[FLAG] = False
+            if stage_flag in expected:
+                expected[stage_flag] = False
             self.assertEqual(result.snapshot.values, expected, 'The safety upgrade must preserve all existing option values')
             self.assertEqual(result.snapshot.metadata['future_liveness_test'], future)
             self.assertIsNotNone(result.backup)

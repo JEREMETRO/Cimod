@@ -148,6 +148,9 @@ def terminal_anchors(method):
 def install_depot_transitions(targets, normalize_depot, alight):
     editor = targets['LineTool.LateUpdate']
     temp = next(f for f in editor.DeclaringType.Fields if str(f.FullName) == 'LineData LineTool::m_tempLine')
+    current, = [f for f in editor.DeclaringType.Fields if str(f.FullName) == 'LineData LineTool::m_currentLine']
+    if str(normalize_depot.FullName) != 'System.Void CIM2.Bus.BusGameAdapter::RestorePreviewMain(LineData,LineData)':
+        raise RuntimeError('Unknown preview line repair')
     insertions = [i for i in editor.Body.Instructions if i.OpCode == O.Callvirt and
                  str(i.Operand) == 'System.Void LineData::InsertStop(System.Int32,IStopData)']
     if len(insertions) != 5 or any(str(i.Previous.Operand) != 'IStopData LineTool::m_mouseOverStop'
@@ -156,7 +159,8 @@ def install_depot_transitions(targets, normalize_depot, alight):
     il = editor.Body.GetILProcessor()
     for insertion in insertions:
         cursor = insertion
-        for instruction in (I.Create(O.Ldarg_0), I.Create(O.Ldfld, temp), I.Create(O.Call, normalize_depot)):
+        for instruction in (I.Create(O.Ldarg_0), I.Create(O.Ldfld, temp),
+                            I.Create(O.Ldarg_0), I.Create(O.Ldfld, current), I.Create(O.Call, normalize_depot)):
             il.InsertAfter(cursor, instruction)
             cursor = instruction
     from bus_native_routing import _widen_branches

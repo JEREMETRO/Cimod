@@ -45,7 +45,11 @@ for test in tests:
             # The real object-display service suite exercises multiple full
             # assembly transactions and rollback; do not truncate the final
             # independent-save case on slow Windows storage.
-            timeout = 1800 if test == 'test_object_display_service.py' else 900
+            # Round trips rebuild both complete engines and verify every
+            # preserved setting. Keep a bound for the whole sequence.
+            timeout = {'test_object_display_service.py': 1800,
+                       'test_route_mode_service.py': 4800,
+                       'test_chain_model.py': 2400}.get(test, 900)
             result = subprocess.run([sys.executable, str(root / "src" / test)], cwd=root,
                                     stdout=log, stderr=subprocess.STDOUT, timeout=timeout,
                                     env=environment)

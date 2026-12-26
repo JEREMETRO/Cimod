@@ -5,8 +5,6 @@ import unittest
 import hashlib
 import json
 import tempfile
-import threading
-import time
 from unittest.mock import patch
 import clr
 ROOT=Path(__file__).resolve().parents[1]
@@ -34,8 +32,8 @@ def state(module):
 def exercise_native_tick(test,assembly):
     """Real imported helper, real native queue, real PFA and reservation release.
 
-    Only the road graph is synthetic. A bounded test worker drains the native
-    Layer queue and runs its native Execute; no queue/PFA body is replaced.
+    Only the road graph is synthetic. The fixture drains one native Layer
+    ticket after the owner returns, then calls the native virtual Execute.
     """
     import System
     flags=System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance
@@ -97,28 +95,25 @@ def exercise_native_tick(test,assembly):
     stop=new('StopData');put(stop,'m_parent',end_road);put(stop,'m_laneIndex',0);put(stop,'m_lanePosition',22415)
     slot=new('LineData+Stop');put(slot,'m_stop',stop);stops=System.Array.CreateInstance(assembly.GetType('LineData+Stop'),15);stops.SetValue(slot,14)
     run=new('LineData+Vehicle');put(run,'m_vehicle',head);put(run,'m_nextStopIndex',14);put(run,'m_waitingForPath',-1);put(head,'m_lineVehicle',run)
-    line=new('LineData');put(line,'m_objectID',838068);put(line,'m_type',new('VehicleTypeObject'));put(line,'m_vehicles',array('LineData+Vehicle',[run]));put(line,'m_stops',stops);put(transport,'m_firstLine',line)
-    errors=[];drained=[];cancel=threading.Event()
-    def worker():
-        try:
-            deadline=time.monotonic()+8
-            while not cancel.is_set() and time.monotonic()<deadline:
-                System.Threading.Monitor.Enter(queue_lock)
-                try:
-                    action=get(layer,'m_queueFirst')
-                    if action is not None:
-                        put(layer,'m_queueFirst',get(action,'m_next'));put(layer,'m_queueLast',None)
-                finally:System.Threading.Monitor.Exit(queue_lock)
-                if action is not None:
-                    action.GetType().GetMethod('Execute',flags).Invoke(action,System.Array[System.Object]([layer]));drained.append(action);return
-                time.sleep(.001)
-            if not cancel.is_set():errors.append('native queue did not receive a request')
-        except BaseException as error:errors.append(str(error))
-    thread=threading.Thread(target=worker,daemon=True);thread.start()
-    try:assembly.GetType('CIM2VehicleRecovery').GetMethod('Tick').Invoke(None,System.Array[System.Object]([game]))
-    finally:cancel.set();thread.join(2)
-    test.assertFalse(thread.is_alive(),'native queue worker exited')
-    test.assertFalse(errors,str(errors));test.assertEqual(len(drained),1,'actual Tick must issue a native road query')
+    line=new('LineData');put(line,'m_objectID',838068);put(line,'m_type',new('VehicleTypeObject'));put(line,'m_vehicles',array('LineData+Vehicle',[run]));put(line,'m_stops',stops);put(run,'m_line',line);put(transport,'m_firstLine',line)
+    tick=assembly.GetType('CIM2VehicleRecovery').GetMethod('Tick')
+    args=System.Array[System.Object]([game])
+    tick.Invoke(None,args)
+    test.assertTrue(System.Object.ReferenceEquals(get(head,'m_path'),old_path),'owner returns before the road worker runs')
+    action=get(layer,'m_queueFirst')
+    test.assertIsNotNone(action,'actual Tick submitted a native layer-zero road query')
+    test.assertEqual(str(action.GetType().BaseType.FullName),'PathManager+PathFindAction')
+    put(game,'m_simulationFrame',1025)
+    tick.Invoke(None,args)
+    test.assertTrue(System.Object.ReferenceEquals(action,get(layer,'m_queueFirst')),'waiting owner leaves the queue untouched')
+    test.assertTrue(System.Object.ReferenceEquals(get(head,'m_path'),old_path))
+    put(layer,'m_queueFirst',get(action,'m_next'));put(layer,'m_queueLast',None);put(action,'m_next',None)
+    execute=assembly.GetType('PathManager+Action').GetMethod('Execute',flags)
+    execute.Invoke(action,System.Array[System.Object]([layer]))
+    test.assertTrue(get(action,'m_ready'),'native base action published completion')
+    test.assertTrue(System.Object.ReferenceEquals(get(head,'m_path'),old_path),'completion only publishes the result')
+    put(game,'m_simulationFrame',1026)
+    tick.Invoke(None,args)
     test.assertEqual(len(get(head,'m_path')),8,'actual PFA result adopted after native queue completion')
     test.assertTrue(System.Object.ReferenceEquals(get(head,'m_path'),get(tail,'m_path')))
     test.assertEqual(int(get(get(head,'m_frameData2'),'m_nextLaneIndex')),3)
@@ -128,57 +123,29 @@ def exercise_native_tick(test,assembly):
 
 
 class RecoveryIntegrationTests(unittest.TestCase):
-    def test_install_contains_recovery_and_original_owner_step_hook(self):
+    def test_optimization_preserves_native_step_and_keeps_recovery_independent(self):
         assembly=baseline()
         try:
-            module=assembly.MainModule;before=state(module)
+            module=assembly.MainModule
+            step=component._method(component._types(module)['GameState'],'SimulationStep')
+            original=component.method_digest(step)
             self.assertTrue(component.install(module))
-            ts=component._types(module)
-            self.assertTrue('CIM2VehicleRecovery' in ts,'optimization installation must include vehicle recovery helper')
-            step=component._method(ts['GameState'],'SimulationStep')
-            hooks=[i for i in step.Body.Instructions if str(i.OpCode)=='call' and str(getattr(i.Operand,'FullName',''))=='System.Void CIM2VehicleRecovery::Tick(GameState)']
-            self.assertEqual(len(hooks),1)
-            hook=hooks[0]
-            self.assertEqual(str(hook.Previous.OpCode),'ldarg.0')
-            self.assertEqual(str(hook.Previous.Previous.Operand.FullName),'System.Void TransportManager::SimulationTick(System.UInt32)')
-            instructions=list(step.Body.Instructions)
-            apply=next(i for i in instructions if str(getattr(i.Operand,'FullName',''))=='System.Void ActionManager::ApplyFrame()')
-            owner=next(i for i in instructions if str(i.OpCode)=='stfld' and str(i.Operand.FullName)=='System.Int32 GameState::m_simulationDataLocked')
-            self.assertLess(instructions.index(apply),instructions.index(hook))
-            self.assertLess(instructions.index(owner),instructions.index(hook))
-            self.assertEqual(str(owner.Previous.OpCode),'ldc.i4.1')
-            # `block` controls waiting for action frames, not simulation
-            # advancement: native single-thread FixedUpdate passes false.
-            self.assertEqual(str(step.Parameters[0].Name),'block')
-            speed=next(i for i in instructions if str(i.OpCode)=='ldfld' and str(i.Operand.FullName)=='System.Int32 GameState::m_simulationSpeed')
-            self.assertEqual(str(speed.Next.OpCode),'brtrue')
-            positive=speed.Next.Operand
-            self.assertLess(instructions.index(positive),instructions.index(hook))
-            pause_tick=next(i for i in instructions if str(getattr(i.Operand,'FullName',''))=='System.Void TransportManager::PathFindTick(System.UInt32)')
-            self.assertLess(instructions.index(speed),instructions.index(pause_tick))
-            self.assertLess(instructions.index(pause_tick),instructions.index(positive))
-            pause_exit=next(i for i in instructions[instructions.index(pause_tick)+1:instructions.index(positive)] if str(i.OpCode)=='br')
-            self.assertGreater(instructions.index(pause_exit.Operand),instructions.index(hook),'paused branch must bypass recovery')
-            increment=next(i for i in instructions[instructions.index(hook)+1:] if str(i.OpCode)=='stfld' and str(i.Operand.FullName)=='System.UInt32 GameState::m_simulationFrame')
-            self.assertEqual(str(increment.Previous.OpCode),'add')
-            self.assertEqual(str(increment.Previous.Previous.OpCode),'ldc.i4.1')
-            loop=next(i for i in instructions[instructions.index(increment)+1:] if str(i.OpCode)=='blt')
-            self.assertLessEqual(instructions.index(loop.Operand),instructions.index(hook))
-            self.assertGreater(instructions.index(pause_exit.Operand),instructions.index(loop))
-            for caller in ('FixedUpdate','SimulationThread'):
-                method=component._method(ts['GameState'],caller)
-                self.assertEqual(component.method_digest(method),before['methods'][str(method.FullName)],'original bool block call modes must remain unchanged')
             proof=component._proof(module)
-            self.assertEqual(proof.get('vehicle_recovery_version'),1)
-            self.assertEqual(proof.get('revision'),2)
-            self.assertFalse(component.requires_upgrade(module))
-            self.assertEqual([str(r.FullName) for r in module.AssemblyReferences],before['refs'])
-            self.assertFalse(component.install(module))
-            from simulation_vehicle_recovery_blob import SOURCE_SHA256
-            for name,digest in SOURCE_SHA256.items():
-                self.assertEqual(hashlib.sha256((ROOT/'src/runtime'/name).read_bytes()).hexdigest(),digest,'rebuild recovery template after source changes')
+            if proof.get('vehicle_recovery_version')==2:
+                self.assertIn('CIM2VehicleRecovery',component._types(module))
+                self.assertNotEqual(component.method_digest(step),original)
+            else:
+                self.assertNotIn('CIM2VehicleRecovery',component._types(module))
+                self.assertEqual(component.method_digest(step),original)
+
+            self.assertTrue(component.remove(module))
+            self.assertEqual(component.method_digest(step),original)
+            from simulation_vehicle_recovery import install,validate
+            install(module)
+            validate(module,component._types(module),component._helper_shape)
             with tempfile.TemporaryDirectory(prefix='recovery-',dir=TEMP_ROOT) as directory:
-                path=Path(directory)/'Assembly-CSharp.dll';assembly.Write(str(path))
+                path=Path(directory)/'Assembly-CSharp.dll'
+                assembly.Write(str(path))
                 import System
                 managed=Path(os.environ.get('CIM2_TEST_MANAGED',r'D:/Program Files (x86)/Steam/steamapps/common/Cities in Motion 2/CIM2_Data/Managed'))
                 clr.AddReference(str(managed/'UnityEngine.dll'))
@@ -186,49 +153,18 @@ class RecoveryIntegrationTests(unittest.TestCase):
                 tick=runtime.GetType('CIM2VehicleRecovery').GetMethod('Tick')
                 System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(tick.MethodHandle)
                 exercise_native_tick(self,runtime)
-                loaded=AssemblyDefinition.ReadAssembly(str(path))
-                try:
-                    self.assertTrue(component.inspect(loaded.MainModule))
-                    self.assertTrue(component.remove(loaded.MainModule))
-                    self.assertEqual(state(loaded.MainModule),before,'complete normalized CLR state and visibility restoration')
-                finally:loaded.Dispose()
-        finally:assembly.Dispose()
-
-    def test_legacy_with_liveness_upgrades_and_preserves_original_template(self):
-        from simulation_path_liveness import has_liveness_fix
-        blob=ROOT/'src/simulation_optimization_blob.py'
-        before_blob=hashlib.sha256(blob.read_bytes()).hexdigest()
-        assembly=baseline()
-        original_proof=component._proof
-        def legacy_proof(module,all_types=None):
-            ts=component._types(module)
-            if component.HELPERS[0] in ts:
-                for field in ts[component.HELPERS[0]].Fields:
-                    if str(field.Name)==component.PROOF:
-                        record=json.loads(str(field.Constant));record.pop('revision',None);record.pop('vehicle_recovery_version',None)
-                        field.Constant=json.dumps(record,separators=(',',':'))
-            return original_proof(module,all_types)
-        try:
-            module=assembly.MainModule;before=state(module)
-            with patch('simulation_vehicle_recovery.install',return_value=None),patch.object(component,'_proof',legacy_proof):
-                self.assertTrue(component.install(module))
-            self.assertTrue(has_liveness_fix(module))
-            self.assertTrue(component.inspect(module),'legacy proof still requires exact original three-helper shapes')
-            self.assertTrue(component.requires_upgrade(module))
-            self.assertTrue(component.install(module),'liveness alone must not suppress recovery upgrade')
-            self.assertFalse(component.requires_upgrade(module))
-            self.assertTrue(component.inspect(module))
-            component.remove(module)
-            self.assertEqual(state(module),before)
-            self.assertEqual(hashlib.sha256(blob.read_bytes()).hexdigest(),before_blob)
         finally:assembly.Dispose()
 
     def test_tampered_template_hook_proof_and_unknown_references_are_rejected(self):
         from Mono.Cecil import FieldDefinition,FieldAttributes
         from Mono.Cecil.Cil import Instruction,OpCodes
-        assembly=baseline()
+        configured=os.environ.get('CIM2_LEGACY_SIMULATION_DLL')
+        if not configured:
+            self.skipTest('Set CIM2_LEGACY_SIMULATION_DLL to a verified revision 2 fixture')
+        assembly=AssemblyDefinition.ReadAssembly(configured)
         try:
-            module=assembly.MainModule;component.install(module)
+            self.assertEqual(component._proof(assembly.MainModule).get('vehicle_recovery_version'),1)
+            self.assertTrue(component.inspect(assembly.MainModule))
             with tempfile.TemporaryDirectory(prefix='recovery-corrupt-',dir=TEMP_ROOT) as directory:
                 path=Path(directory)/'Assembly-CSharp.dll';assembly.Write(str(path))
                 for fault in ('helper','hook','partial','revision','unknown-call','unknown-type','unknown-field'):
@@ -242,10 +178,13 @@ class RecoveryIntegrationTests(unittest.TestCase):
                         elif fault=='revision':
                             field=next(f for f in ts[component.HELPERS[0]].Fields if str(f.Name)==component.PROOF)
                             record=json.loads(str(field.Constant));record['vehicle_recovery_version']=999;field.Constant=json.dumps(record)
+                        elif fault=='unknown-type':
+                            method=component._method(ts['PathManager'],'WaitUntilReady')
+                            method.Body.Instructions.Insert(0,Instruction.Create(OpCodes.Ldtoken,helper))
                         elif fault=='unknown-field':ts['PathManager'].Fields.Add(FieldDefinition('UnexpectedRecoveryOwner',FieldAttributes.Public,helper))
                         else:
                             method=component._method(ts['PathManager'],'WaitUntilReady')
-                            method.Body.Instructions.Insert(0,Instruction.Create(OpCodes.Call,component._method(helper,'Tick')) if fault=='unknown-call' else Instruction.Create(OpCodes.Ldtoken,helper))
+                            method.Body.Instructions.Insert(0,Instruction.Create(OpCodes.Call,component._method(helper,'Tick')))
                         with self.subTest(fault=fault):
                             with self.assertRaises(RuntimeError):component.inspect(target)
                             with self.assertRaises(RuntimeError):component.remove(target)

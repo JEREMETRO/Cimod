@@ -11,28 +11,39 @@ def read_object_display(editor):
 
 
 def patch_object_display(editor, enabled, resource_root, expected_hash, file_hash, commit_pair):
+    from object_display_patch import inspect, set_enabled
+    patch_boolean_component(editor, enabled, resource_root, expected_hash, file_hash, commit_pair,
+                            'object_display', inspect, set_enabled)
+
+
+def patch_boolean_component(editor, enabled, resource_root, expected_hash, file_hash, commit_pair,
+                            key, inspect, set_enabled):
     import clr
     clr.AddReference(str(resource_root / 'data/Mono.Cecil/lib/net40/Mono.Cecil.dll'))
     from System import Array, Byte
     from System.IO import MemoryStream
     from Mono.Cecil import AssemblyDefinition
-    from object_display_patch import inspect, set_enabled
     stream = MemoryStream(Array[Byte](editor.data))
     assembly = None
-    target = editor.path.with_name(editor.path.name + '.cim2mod.objects.tmp')
+    target = editor.path.with_name(editor.path.name + f'.cim2mod.{key}.tmp')
     staged = target.with_suffix(target.suffix + '.cim2mod.json')
     try:
         assembly = AssemblyDefinition.ReadAssembly(stream)
-        if not set_enabled(assembly.MainModule, bool(enabled)):
+        if not set_enabled(assembly.MainModule, enabled):
             return
-        if inspect(assembly.MainModule) != bool(enabled):
-            raise RuntimeError('修复安装校验失败。')
         assembly.Write(str(target))
+        check = AssemblyDefinition.ReadAssembly(str(target))
+        try:
+            if inspect(check.MainModule) != bool(enabled):
+                raise RuntimeError('修复安装校验失败。')
+        finally:
+            check.Dispose()
         meta = dict(editor.sidecar_meta)
         meta.update(base_sha256=expected_hash, modified_sha256=file_hash(target))
         meta.setdefault('plan_schedule', {'enabled': False})
         fixes = dict(meta.get('game_fixes') or {})
-        fixes.update(schema_version=1, object_display=bool(enabled))
+        fixes.setdefault("schema_version", 1)
+        fixes[key] = bool(enabled)
         meta['game_fixes'] = fixes
         staged.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding='utf-8')
         editor.close()

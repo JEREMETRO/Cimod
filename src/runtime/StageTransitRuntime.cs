@@ -22,25 +22,25 @@ public static partial class CIM2StageTransit {
   if(basis<=0 || basis>DateTime.MaxValue.Ticks-offset)return -1;
   return Math.Max(now,basis+offset);
  }
- static long Forecast(CitizenData citizen,LineData line,int index,int count,LineData.Vehicle vehicle,bool ignoreService=false){
-  long joined;long eta=ForecastAtTransfer(citizen,line,index,count,vehicle,ignoreService,-1,out joined);
+ static long Forecast(CitizenData citizen,LineData line,int index,int count,LineData.Vehicle vehicle,bool ignoreService=false,object publishedWalk=null){
+  long joined;long eta=ForecastAtTransfer(citizen,line,index,count,vehicle,ignoreService,-1,out joined,publishedWalk);
   return eta<0?-1:eta;
  }
- static long ForecastAtTransfer(CitizenData citizen,LineData line,int index,int count,LineData.Vehicle vehicle,bool ignoreService,int transfer,out long joined){
+ static long ForecastAtTransfer(CitizenData citizen,LineData line,int index,int count,LineData.Vehicle vehicle,bool ignoreService,int transfer,out long joined,object publishedWalk=null){
   joined=-1;
   var data=citizen.m_transportPath;long now=citizen.m_gameState.m_simulationTime.Ticks;
   long departure=vehicle==null?-1:VehicleDeparture(line,index,vehicle,now);
   if(vehicle!=null && departure<0)return -1;
   int options=TimingOptions();
   return StageTimingArrival(data.m_path,citizen.m_transportIndex,count,line,index,citizen.m_gameState,now,departure,
-                            !ignoreService&&(options&1)!=0,(options>>1)&2047,(options>>12)&2047,transfer,out joined);
+                            !ignoreService&&(options&1)!=0,(options>>1)&2047,(options>>12)&2047,transfer,out joined,publishedWalk);
  }
- static long OriginalForecast(CitizenData citizen,TransportPathSegment original){
+ static long OriginalForecast(CitizenData citizen,TransportPathSegment original,object publishedWalk=null){
   var line=original.m_line;int index=original.m_stopIndex;var vehicle=line.m_stops[index].m_stoppedVehicle;
-  long eta=Forecast(citizen,line,index,0,vehicle);
+  long eta=Forecast(citizen,line,index,0,vehicle,false,publishedWalk);
   // A finite unfiltered forecast proves this route is known and the
   // configured service window was what prevented a usable original ETA.
-  if(eta<0 && (TimingOptions()&1)!=0 && Forecast(citizen,line,index,0,vehicle,true)>=0)return long.MaxValue;
+  if(eta<0 && (TimingOptions()&1)!=0 && Forecast(citizen,line,index,0,vehicle,true,publishedWalk)>=0)return long.MaxValue;
   return eta;
  }
  static bool StoppedServiceClosed(LineData line,int index,long now){
@@ -62,7 +62,8 @@ public static partial class CIM2StageTransit {
   for(LineData line=state.m_transportManager.m_firstLine;line!=null&&!seen.ContainsKey(line);line=line.m_nextLine){
    seen.Add(line,true);if(line.m_stops==null)continue;
    for(int i=1;i<line.m_stops.Length;i++){
-    var stop=line.m_stops[i];if(stop!=null&&stop.m_stoppedVehicle!=null){
+    var stop=line.m_stops[i];
+    if(stop!=null&&stop.m_stoppedVehicle!=null){
      var old=previous[stop] as Arrival;
      long time=old!=null&&old.Vehicle==stop.m_stoppedVehicle&&old.Point==stop.m_stop?old.Time:long.MinValue;
      Add(stop,stop.m_stoppedVehicle,time,i);
@@ -314,7 +315,8 @@ public static partial class CIM2StageTransit {
   var original=data.m_path[start] as TransportPathSegment;if(original==null)return true;
   long baseline=long.MinValue;
   var comparison=new OriginalTransfer();
-  Arrival best=null;int bestCount=0;long bestETA=long.MaxValue;bool bestNearby=false;long bestNearbyWalk=long.MaxValue;
+  NearbyOriginal nearbyOriginal=null;bool nearbyOriginalChecked=false;
+  Arrival best=null;int bestCount=0;long bestETA=long.MaxValue;NearbyPlan bestNearby=null;
   for(int i=0;i<list.Count;i++){
    var a=(Arrival)list[i];CandidateChecks++;if(!Boardable(a)||a.Stop.m_line.m_lineEditTime>=data.m_pathFindTime)continue;
    int covered=Match(data.m_path,start,a.Stop.m_line,a.Index);
@@ -327,23 +329,23 @@ public static partial class CIM2StageTransit {
      long eta=RideRevisits(data.m_path,start,selected,a.Stop.m_line,a.Index,selected)?-1:
               ExactBoardingETA(citizen,original,a,selected,ref baseline,ref comparison);
      if(eta>=0){
-      bool take=best==null || eta<bestETA || (eta==bestETA && bestNearby);
-      if(best!=null && eta==bestETA && !bestNearby){
+      bool take=best==null || eta<bestETA || (eta==bestETA && bestNearby!=null);
+      if(best!=null && eta==bestETA && bestNearby==null){
        if(EqualQuality(a,selected,best,bestCount))take=BoardingRace(citizen,a)<BoardingRace(citizen,best);
        else take=a.Time<best.Time || (a.Time==best.Time && (a.Stop.m_line.m_objectID<best.Stop.m_line.m_objectID ||
         (a.Stop.m_line.m_objectID==best.Stop.m_line.m_objectID && a.Index<best.Index)));
       }
-      if(take){best=a;bestCount=selected;bestETA=eta;bestNearby=false;}
+      if(take){best=a;bestCount=selected;bestETA=eta;bestNearby=null;}
       if(start+selected==data.m_path.Length)continue;
      }
     }
    }
-   var nearby=NearbyEvaluate(citizen,a.Stop.m_line,a.Index,a.Vehicle,0,ref baseline);
-   if(nearby!=null && (best==null || nearby.ETA<bestETA || (nearby.ETA==bestETA&&bestNearby&&NearbyTieTake(citizen,a,nearby.Walk,best,bestNearbyWalk)))){best=a;bestCount=nearby.Count;bestETA=nearby.ETA;bestNearby=true;bestNearbyWalk=nearby.Walk;}
+   var nearby=NearbyEvaluate(citizen,a.Stop.m_line,a.Index,a.Vehicle,ref nearbyOriginal,ref nearbyOriginalChecked);
+   if(nearby!=null && (best==null || nearby.ETA<bestETA || (nearby.ETA==bestETA&&bestNearby!=null&&NearbyTieTake(citizen,a,nearby.Walk,best,bestNearby.Walk)))){best=a;bestCount=nearby.Count;bestETA=nearby.ETA;bestNearby=nearby;}
   }
   if(best==null)return true;
   if(best.Stop==citizen.m_currentStop&&NativeRun(data.m_path,start)>=bestCount)return true;
-  if(bestNearby?PrepareNearby(citizen,best.Stop.m_line,best.Index,bestCount):Prepare(citizen,best.Stop.m_line,best.Index,bestCount)){
+  if(bestNearby!=null?PrepareNearby(citizen,best.Stop.m_line,best.Index,bestNearby):Prepare(citizen,best.Stop.m_line,best.Index,bestCount)){
    if(best.Stop!=citizen.m_currentStop)citizen.SetCurrentStop(best.Stop);return true;
   }
   return true;
@@ -392,9 +394,24 @@ public static partial class CIM2StageTransit {
    seen.Add(node,node);
   }
  }
- static uint PhysicalStageWalk(object handle,S node,int index,bool outgoing){
-  int row=CIM2WalkTiming.Row(handle,node);
-  return outgoing?CIM2WalkTiming.To(handle,row,index):CIM2WalkTiming.From(handle,row,index);
+ static bool PhysicalStageWalk(object handle,GameState state,object layout,TransportPathSegment node,
+                               TransportPathSegment target,int index,out uint distance){
+  if(layout!=null){
+   long walk;int publishedStatus=CIM2WalkTiming.TryGetPublishedStageTransferWalk(handle,state,node,target,out walk);
+   distance=publishedStatus==1 && walk>=0 && walk<=uint.MaxValue/2?(uint)walk*2:uint.MaxValue;
+   return publishedStatus==4 || distance!=uint.MaxValue;
+  }
+  distance=uint.MaxValue;
+  var native=node.m_connectedTo;
+  if(native==null || index<0 || index>=native.Length || !Object.ReferenceEquals(native[index],target))return false;
+  if(CIM2WalkTiming.InspectStatus(handle,state)==1){
+   distance=CIM2WalkTiming.To(handle,CIM2WalkTiming.Row(handle,node),index);return true;
+  }
+  int pair;int row=CIM2WalkTiming.StationReadRow(handle,state,node);
+  int status=CIM2WalkTiming.TryReadStationDistance(handle,state,row,index,false,out pair,out distance);
+  if(status==0 && pair>=0)CIM2WalkTiming.PrioritizeStationPair(handle,state,pair);
+  if(status==4){distance=uint.MaxValue;return true;}
+  return status==1;
  }
  static bool SavedEdge(S from,S to,out uint length){
   length=0;if(from==null || from.m_connectedTo==null)return false;bool found=false;
@@ -418,7 +435,7 @@ public static partial class CIM2StageTransit {
   for(int i=0;i<next.m_connectedFrom.Length;i++)if(next.m_connectedFrom[i]==planned){
    if(next.GetConnectionLengthFrom(i)!=length)return false;found=true;
   }
-  if(found){object handle=CIM2WalkTiming.GameWalkHandle(planned.m_line.m_gameState);if(CIM2WalkTiming.TryGetDirectedTransferWalk(handle,planned,next,out walk)!=1)return false;}
+  if(found){var state=planned.m_line.m_gameState;if(StageTransferDistance(StageWalkHandle(state),state,planned,next,out walk)!=1)return false;}
   return found;
  }
  static bool SavedZones(S[] path,int count,LineData line,out int zones){
@@ -559,19 +576,28 @@ public static partial class CIM2StageTransit {
   var path=data.m_path;var quotes=data.m_segmentCost;uint oldLength=data.m_length;long found=data.m_pathFindTime;
   var from=path[start-1] as TransportPathSegment;var chosen=path[start] as TransportPathSegment;
   if(from==null || chosen==null || from.m_line==null || chosen.m_line==null || from.m_line==chosen.m_line ||
-     citizen.m_currentTransport.m_line!=from.m_line || from.m_connectedTo==null)return false;
+     citizen.m_currentTransport.m_line!=from.m_line)return false;
   var line=chosen.m_line;int selected=chosen.m_stopIndex;
-  var edges=from.m_connectedTo;var stops=line.m_stops;var sourceStops=from.m_line.m_stops;long lineEdit=line.m_lineEditTime,sourceEdit=from.m_line.m_lineEditTime;
+  var stops=line.m_stops;var sourceStops=from.m_line.m_stops;long lineEdit=line.m_lineEditTime,sourceEdit=from.m_line.m_lineEditTime;
   if(!Valid(from.m_line,from.m_stopIndex) || from.m_line.m_stops[from.m_stopIndex].m_segment!=from || from.m_line.m_lineEditTime>=data.m_pathFindTime)return false;
   if(!line.m_active || !line.m_complete || line.m_gameState!=citizen.m_gameState || selected<=1 || !Valid(line,selected) || line.m_stops[selected].m_segment!=chosen)return false;
-  object walkHandle=CIM2WalkTiming.GameWalkHandle(citizen.m_gameState);if(walkHandle==null)return false;
+  GameState walkWorld=citizen.m_gameState;object walkHandle=StageWalkHandle(walkWorld);if(walkHandle==null)return false;
+  var walkLayout=CIM2WalkTiming.PlanningLayoutKey(walkHandle);
+  var edges=CIM2WalkTiming.PlanningLinks(walkHandle,from,false);if(edges==null)return false;
   uint original=uint.MaxValue;bool linked=false;
-  for(int i=0;i<edges.Length;i++)if(edges[i]==chosen){uint length=PhysicalStageWalk(walkHandle,from,i,true);if(linked && length!=original)return false;original=length;linked=true;}
+  for(int i=0;i<edges.Length;i++)if(edges[i]==chosen){
+   uint length;if(!PhysicalStageWalk(walkHandle,walkWorld,walkLayout,from,chosen,i,out length) || linked && length!=original)return false;
+   original=length;linked=true;
+  }
   if(!linked || original==uint.MaxValue || original<=20480 || data.m_length<original)return false;
   bool possible=false;
   for(int i=0;i<edges.Length;i++){
    var near=edges[i] as TransportPathSegment;
-   if(near!=null && near.m_line==line && near.m_stopIndex>=1 && near.m_stopIndex<selected && (ulong)PhysicalStageWalk(walkHandle,from,i,true)+20480UL<original){possible=true;break;}
+   if(near==null || near.m_line!=line || near.m_stopIndex<1 || near.m_stopIndex>=selected)continue;
+   uint length;if(!PhysicalStageWalk(walkHandle,walkWorld,walkLayout,from,near,i,out length)){
+    if(walkLayout==null)return false;continue;
+   }
+   if((ulong)length+20480UL<original){possible=true;break;}
   }
   if(!possible || !Contiguous(path,start,data.m_pathFindTime))return false;
   TransferChecks++;int run=NativeRun(path,start);if(run<=0 || selected+run>=line.m_stops.Length || !TimingReady(line,selected+run))return false;
@@ -588,11 +614,19 @@ public static partial class CIM2StageTransit {
   for(int edge=0;edge<edges.Length;edge++){
    var near=edges[edge] as TransportPathSegment;
    if(near==null || near.m_line!=line || near.m_stopIndex<1 || near.m_stopIndex>=selected)continue;
-   int first=near.m_stopIndex;uint walk=PhysicalStageWalk(walkHandle,from,edge,true);
+   int first=near.m_stopIndex;uint walk;
+   if(!PhysicalStageWalk(walkHandle,walkWorld,walkLayout,from,near,edge,out walk)){
+    if(walkLayout==null)return false;continue;
+   }
    if((ulong)walk+20480UL>=original || walk>bestWalk || !Valid(line,first) || line.m_stops[first].m_segment!=near ||
       !line.m_stops[first].m_stop.CanStopHere() || line.m_stops[first].m_stop.GetQuality()<quality || path.Length+selected-first>8192)continue;
    bool nearCross;if(!TransferCross(line,first,out nearCross))continue;
-   bool ambiguous=false;for(int j=0;j<edges.Length;j++)if(edges[j]==near && PhysicalStageWalk(walkHandle,from,j,true)!=walk){ambiguous=true;break;}if(ambiguous)continue;
+   bool ambiguous=false;
+   for(int j=0;walkLayout==null && j<edges.Length;j++)if(edges[j]==near){
+    uint duplicateWalk;if(!PhysicalStageWalk(walkHandle,walkWorld,walkLayout,from,near,j,out duplicateWalk))return false;
+    if(duplicateWalk!=walk){ambiguous=true;break;}
+   }
+   if(ambiguous)continue;
    long arrival=now;if(!TimingAdd(ref arrival,TimingWalk(walk/2,citizen.m_gameState)))continue;
    long nextBoard=TimingBoard(line,first,arrival,service,gap,buffer),firstOffset=line.m_stops[first].m_timeOffset;
    if(nextBoard<0 || firstOffset<0 || nextBoard<firstOffset || nextBoard-firstOffset!=anchor)continue;
@@ -623,7 +657,10 @@ public static partial class CIM2StageTransit {
   }
   if(best<0)return false;
   if(data.m_path!=path || data.m_segmentCost!=quotes || data.m_length!=oldLength || data.m_pathFindTime!=found || line.m_stops!=stops || from.m_line.m_stops!=sourceStops ||
-     from.m_connectedTo!=edges || line.m_lineEditTime!=lineEdit || from.m_line.m_lineEditTime!=sourceEdit)return false;
+     !Object.ReferenceEquals(walkHandle,StageWalkHandle(walkWorld)) ||
+     !Object.ReferenceEquals(walkLayout,CIM2WalkTiming.PlanningLayoutKey(walkHandle)) ||
+     !Object.ReferenceEquals(edges,CIM2WalkTiming.PlanningLinks(walkHandle,from,false)) ||
+     line.m_lineEditTime!=lineEdit || from.m_line.m_lineEditTime!=sourceEdit)return false;
   int count=selected-best;var result=new S[path.Length+count];var costs=new long[result.Length];
   Array.Copy(path,0,result,0,start);Array.Copy(quotes,0,costs,0,start);
   for(int i=0;i<count;i++)result[start+i]=line.m_stops[best+i].m_segment;
@@ -639,7 +676,17 @@ public static partial class CIM2StageTransit {
 
 public static partial class CIM2StageTransit {
  public static long NearbyChecks,NearbyCertificates,NearbyReplacements,NearbyCalls,NearbyOtherLine,NearbyFarePasses,NearbyUnknownGeometry;
- sealed class NearbyPlan {public int Count;public long ETA,Walk;public ulong Length;}
+ public static long NearbyWaitingMeasurements,NearbyRetired,NearbyNoPath,NearbyTooFar;
+ const long NearbyExtraWalkLimit=100L*1024L;
+ sealed class NearbyPlan {public int Count;public long ETA,Walk;public ulong Length;public object Handle;}
+ sealed class NearbyOriginal {
+  public object Handle;
+  public TransportPathSegment Onward;
+  public BuildingData Building;
+  public int Run,Tail;
+  public long Walk,ETA;
+  public ulong ReplacedLength;
+ }
  static bool NearbyTieTake(CitizenData citizen,Arrival candidate,long walk,Arrival best,long bestWalk){
   if(walk!=bestWalk)return walk<bestWalk;
   uint quality=candidate.Stop.m_line.m_stops[candidate.Index].m_segment.m_quality;
@@ -647,93 +694,45 @@ public static partial class CIM2StageTransit {
   if(quality!=otherQuality)return quality<otherQuality;
   return BoardingRace(citizen,candidate)<BoardingRace(citizen,best);
  }
- static bool NearbyPosition(StopData point,RoadData road,bool boarding,out int lane,out long position){
-  lane=-1;position=-1;
-  if(road.m_lanes==null || road.m_walkSegmentA==null || road.m_walkSegmentB==null)return false;
-  lane=point.GetWaitingLaneIndex();if(lane<0 || lane>=road.m_lanes.Length)return false;
-  var sidewalk=road.m_lanes[lane];if(sidewalk==null || sidewalk.m_length<=0 || (sidewalk.m_typeMask&RoadLane.Sidewalk)==0)return false;
-  int from=point.GetLaneIndex(road,boarding);if(from<0 || from>=road.m_lanes.Length || road.m_lanes[from]==null)return false;
-  int raw=VehicleData.TransferSegmentPos(point.GetLanePosition(road,boarding),road.m_lanes[from],sidewalk);
-  if(raw<0 || raw>sidewalk.m_length)return false;
-  position=(sidewalk.m_typeMask&RoadLane.Backward)!=0?sidewalk.m_length-(long)raw:raw;return true;
- }
- static long NearbyCurve(CharacterData character,JunctionData junction,int from,int to){
-  int count=0,height=0;RoadData road=null;
-  var previous=character.CalculateJunctionCurve(junction,from,to,0,ref count,ref road,ref height);
-  long previousY=(long)previous.y+height;
-  if(count<2 || count>8)return -1;long total=0;
-  for(int i=1;i<=count;i++){
-   var point=character.CalculateJunctionCurve(junction,from,to,i,ref count,ref road,ref height);long y=(long)point.y+height;
-   double x=(long)point.x-previous.x,z=(long)point.z-previous.z,dy=y-previousY;
-   double step=Math.Ceiling(Math.Sqrt(x*x+dy*dy+z*z));if(step>150L*1024L)return -1;
-   total+=(long)step;if(total>150L*1024L)return -1;previous=point;previousY=y;
+ public static int StageNearbyAlightWalkVersion(){return 2;}
+ static bool NearbyPublishedDistance(CitizenData citizen,NearbyOriginal trip,TransportPathSegment from,out long walk){
+  int status;
+  var state=citizen.m_gameState;
+  if(trip.Onward!=null){
+   status=CIM2WalkTiming.TryGetPublishedStageTransferWalk(trip.Handle,state,from,trip.Onward,out walk);
+  }else{
+   var stop=from.m_line.m_stops[from.m_stopIndex+1].m_stop;
+   status=CIM2WalkTiming.TryGetPublishedStageBuildingWalk(trip.Handle,state,trip.Building,citizen.m_citizenID,stop,out walk);
   }
-  return total;
+  if(status==1 && walk>=0 && walk<=uint.MaxValue/2)return true;
+  if(status==0)NearbyWaitingMeasurements++;
+  else if(status==2)NearbyRetired++;
+  // A local transfer can be ineligible even with a physical walk. Only a
+  // published building no-path result reports confirmed pedestrian failure.
+  else if(status==4 && trip.Onward==null)NearbyNoPath++;
+  else NearbyUnknownGeometry++;
+  return false;
  }
- static long NearbyArc(CharacterData character,JunctionData junction,int from,int to,int direction,long budget){
-  int slots=junction.m_roads.Length*4;long total=0;int next=from;
-  // Native UpdateTargetPosition moves around the junction in corner order.
-  // A sufficiently wide median has two additional pedestrian positions.
-  for(int steps=0;steps<slots && from!=to;steps++){
-   next=(next+direction+slots)%slots;
-   var road=junction.m_roads[next>>2].m_road;
-   if(road==null || road.m_type==null)return -1;
-   if(((next&3)==1 || (next&3)==2) && road.m_type.m_platformWidth<5120)continue;
-   long length;
-   if((from>>2)==(next>>2)){
-    int a=character.GetLaneFromJunctionState(road,from),b=character.GetLaneFromJunctionState(road,next);
-    length=Math.Abs((long)CharacterData.GetLaneOffset(road.m_lanes[a],character.m_laneOffset)-
-                          CharacterData.GetLaneOffset(road.m_lanes[b],character.m_laneOffset));
-   }else length=NearbyCurve(character,junction,from,next);
-   if(length<0 || length>budget-total)return -1;
-   total+=length;from=next;
+ static NearbyOriginal ReadNearbyOriginal(CitizenData citizen,TransportPathSegment first){
+  object handle=CIM2WalkTiming.PublishedStageWalkHandle(citizen.m_gameState);
+  if(handle==null){NearbyWaitingMeasurements++;return null;}
+  var data=citizen.m_transportPath;var path=data.m_path;int start=citizen.m_transportIndex;
+  int run=NativeRun(path,start);int tail=start+run;
+  if(run<=0 || data.m_segmentCost[start]<0 || data.m_length==uint.MaxValue)return null;
+  var last=path[tail-1] as TransportPathSegment;
+  var onward=tail<path.Length?path[tail] as TransportPathSegment:null;
+  if(last==null || !Valid(last.m_line,last.m_stopIndex) ||
+     (tail<path.Length && (onward==null || !Valid(onward.m_line,onward.m_stopIndex))) ||
+     !PassengerTransitionAllowed(last,onward))return null;
+  var trip=new NearbyOriginal{Handle=handle,Run=run,Tail=tail,Onward=onward,Building=citizen.m_targetLocation};
+  if(!NearbyPublishedDistance(citizen,trip,last,out trip.Walk))return null;
+  trip.ETA=OriginalForecast(citizen,first,handle);if(trip.ETA<0)return null;
+  trip.ReplacedLength=(ulong)trip.Walk*2;
+  for(int k=start;k<tail;k++){
+   if(k>start && data.m_segmentCost[k]!=0)return null;
+   trip.ReplacedLength+=path[k].m_length;
   }
-  return from==to?total:-1;
- }
- static long NearbyVia(CharacterData character,RoadData a,int laneA,long positionA,bool endA,
-                       RoadData b,int laneB,long positionB,bool endB,JunctionData junction){
-  if(character==null || junction==null || junction.m_roads==null || junction.m_roads.Length==0)return -1;
-  // Native junction targets are displaced two metres along the unit tangent
-  // from each road endpoint (UpdateTargetPosition, normalized tangent >> 5).
-  const long junctionApproach=2L*1024L;
-  long roads=(endA?a.m_lanes[laneA].m_length-positionA:positionA)+(endB?b.m_lanes[laneB].m_length-positionB:positionB)+2*junctionApproach;
-  const long limit=150L*1024L;if(roads>limit)return -1;
-  var incoming=endA?a.m_walkSegmentA:a.m_walkSegmentB;var outgoing=endB?b.m_walkSegmentB:b.m_walkSegmentA;
-  if(incoming.m_connectedTo==null)return -1;
-  bool linked=false;foreach(var node in incoming.m_connectedTo)if(node==outgoing){linked=true;break;}if(!linked)return -1;
-  int from=character.GetJunctionPos(a,laneA,endA),to=character.GetJunctionPos(b,laneB,endB);
-  if(from<0 || to<0)return -1;
-  int slots=junction.m_roads.Length*4,delta=(to-from+slots)%slots;
-  long crossing=NearbyArc(character,junction,from,to,delta<=slots/2?1:-1,limit-roads);
-  if(crossing<0)return -1;
-  if(delta==slots/2){
-   // Native movement may take either direction on a tie. Both must fit.
-   long other=NearbyArc(character,junction,from,to,-1,limit-roads);if(other<0)return -1;crossing=Math.Max(crossing,other);
-  }
-  return roads+crossing;
- }
- static bool NearbyWalk(CitizenData citizen,IStopData source,IStopData target,out long distance){
-  try{return NearbyWalkCore(citizen,source,target,out distance);}
-  catch(NullReferenceException){NearbyUnknownGeometry++;distance=-1;return false;}catch(IndexOutOfRangeException){NearbyUnknownGeometry++;distance=-1;return false;}
-  catch(MethodAccessException){NearbyUnknownGeometry++;distance=-1;return false;}
- }
- static bool NearbyWalkCore(CitizenData citizen,IStopData source,IStopData target,out long distance){
-  distance=-1;if(source==null || target==null)return false;if(source==target){distance=0;return true;}
-  var from=source as StopData;var to=target as StopData;if(from==null || to==null)return false;
-  var a=from.GetRoad();var b=to.GetRoad();if(a==null || b==null)return false;
-  bool viaStart=a.m_startJunction!=null && (a.m_startJunction==b.m_startJunction || a.m_startJunction==b.m_endJunction);
-  bool viaEnd=a.m_endJunction!=null && (a.m_endJunction==b.m_startJunction || a.m_endJunction==b.m_endJunction);
-  if(a!=b && !viaStart && !viaEnd)return false;
-  int laneA,laneB;long positionA,positionB;
-  if(!NearbyPosition(from,a,false,out laneA,out positionA) || !NearbyPosition(to,b,true,out laneB,out positionB))return false;
-  if(a==b && laneA==laneB){distance=Math.Abs(positionA-positionB);return distance<=150L*1024L;}
-  if(laneA<a.m_lanes.Length-2 || laneB<b.m_lanes.Length-2 || citizen==null)return false;
-  if(viaStart)distance=NearbyVia(citizen.m_character,a,laneA,positionA,false,b,laneB,positionB,a.m_startJunction==b.m_endJunction,a.m_startJunction);
-  if(viaEnd){
-   long other=NearbyVia(citizen.m_character,a,laneA,positionA,true,b,laneB,positionB,a.m_endJunction==b.m_endJunction,a.m_endJunction);
-   if(other>=0 && (distance<0 || other<distance))distance=other;
-  }
-  return distance>=0;
+  return trip.ReplacedLength<=data.m_length?trip:null;
  }
  static bool NearbyFare(CitizenData citizen,LineData line,int index,int count,int run){
   var data=citizen.m_transportPath;var path=data.m_path;int start=citizen.m_transportIndex;
@@ -767,64 +766,63 @@ public static partial class CIM2StageTransit {
   for(int i=index;i<=index+count;i++)if(!TransferZone(line,i,ref zones))return false;
   return zones==original;
  }
- static long NearbySuffix(CitizenData citizen,int tail,long arrival){
-  var path=citizen.m_transportPath.m_path;if(tail==path.Length)return arrival;
-  var previous=path[tail-1] as TransportPathSegment;var next=path[tail] as TransportPathSegment;
-  if(previous==null || next==null)return -1;bool linked=false;long walk=0;
-  object handle=CIM2WalkTiming.GameWalkHandle(citizen.m_gameState);if(handle==null)return -1;
-  linked=CIM2WalkTiming.TryGetDirectedTransferWalk(handle,previous,next,out walk)==1;
-  if(!linked){
-   var stop=previous.m_line.m_stops[previous.m_stopIndex+1].m_stop;
-   if(stop!=null && stop==next.m_line.m_stops[next.m_stopIndex].m_stop)
-    linked=CIM2WalkTiming.TryGetPlatformWalk(handle,stop,citizen.m_gameState,out walk)==1;
+ static long NearbySuffix(CitizenData citizen,NearbyOriginal trip,long arrival,long walk){
+  var state=citizen.m_gameState;
+  if(!TimingAdd(ref arrival,TimingWalk(walk,state)))return -1;
+  if(trip.Onward==null){
+   // Exact matches rank by arrival at the original alighting stop. Subtract
+   // its common egress time so both branches compare on that same scale.
+   long oldWalkTicks=TimingWalk(trip.Walk,state);
+   return oldWalkTicks>=0 && arrival>=oldWalkTicks?arrival-oldWalkTicks:-1;
   }
-  if(!linked || !TimingAdd(ref arrival,TimingWalk(walk,citizen.m_gameState)))return -1;
-  int options=TimingOptions();return TimingArrival(path,tail,0,null,0,citizen.m_gameState,arrival,-1,(options&1)!=0,(options>>1)&2047,(options>>12)&2047);
+  int options=TimingOptions();long joined;
+  return StageTimingArrival(citizen.m_transportPath.m_path,trip.Tail,0,null,0,state,arrival,-1,
+                           (options&1)!=0,(options>>1)&2047,(options>>12)&2047,-1,out joined,trip.Handle);
  }
- static NearbyPlan NearbyEvaluate(CitizenData citizen,LineData line,int index,LineData.Vehicle vehicle,int onlyCount,ref long baseline){
+ static NearbyPlan NearbyEvaluate(CitizenData citizen,LineData line,int index,LineData.Vehicle vehicle,
+                                  ref NearbyOriginal trip,ref bool originalChecked){
   NearbyCalls++;
   var data=citizen.m_transportPath;int start=citizen.m_transportIndex;
   if(data==null || data.m_path==null || data.m_segmentCost==null || data.m_path.Length!=data.m_segmentCost.Length || start<0 || start>=data.m_path.Length || data.m_path.Length>8192)return null;
   var first=data.m_path[start] as TransportPathSegment;
   if(first==null || first.m_line==line || !Valid(first.m_line,first.m_stopIndex) || !Valid(line,index) || line.m_lineEditTime>=data.m_pathFindTime ||
-     line.m_gameState!=citizen.m_gameState || line.m_stops[index].m_stop!=citizen.m_currentStop.m_stop || first.m_line.m_stops[first.m_stopIndex].m_stop!=citizen.m_currentStop.m_stop || line.m_owner!=first.m_line.m_owner || line.m_type!=first.m_line.m_type)return null;
-  NearbyOtherLine++;int run=NativeRun(data.m_path,start);if(run<=0 || first.m_stopIndex+run>=first.m_line.m_stops.Length)return null;
-  var goal=first.m_line.m_stops[first.m_stopIndex+run].m_stop;
+     line.m_gameState!=citizen.m_gameState || line.m_stops[index].m_stop!=citizen.m_currentStop.m_stop || first.m_line.m_stops[first.m_stopIndex].m_stop!=citizen.m_currentStop.m_stop || line.m_owner!=first.m_line.m_owner || line.m_type!=first.m_line.m_type ||
+     !BusPassengerStopAllowed(line,index))return null;
+  NearbyOtherLine++;
   long now=citizen.m_gameState.m_simulationTime.Ticks,board=VehicleDeparture(line,index,vehicle,now);
-  if(board<0)return null;
-  NearbyPlan best=null;ulong added=0,removed=0;
-  for(int k=0;k<run;k++){var node=data.m_path[start+k];if(k>0&&data.m_segmentCost[start+k]!=0)return null;removed+=node.m_length;}
-  if(data.m_length<removed || data.m_segmentCost[start]<0 || data.m_length==uint.MaxValue)return null;
+  if(board<0 || StoppedServiceClosed(line,index,now))return null;
+  if(!originalChecked){trip=ReadNearbyOriginal(citizen,first);originalChecked=true;}
+  if(trip==null)return null;
+  NearbyPlan best=null;ulong added=0;
   for(int end=index+1;end<line.m_stops.Length;end++){
    if(!Valid(line,end-1) || !TimingNextReady(line,end-1))break;
-   var node=line.m_stops[end-1].m_segment;added+=node.m_length;
-   int count=end-index;if(onlyCount>0 && count!=onlyCount)continue;
-   NearbyChecks++;long distance;
-   if(!line.m_stops[end].m_stop.CanStopHere() || !NearbyWalk(citizen,line.m_stops[end].m_stop,goal,out distance))continue;
-   NearbyCertificates++;
-   if(!NearbyFare(citizen,line,index,count,run))continue;NearbyFarePasses++;
-   // A native transfer must remain represented by a real directed connection.
-   if(start+run<data.m_path.Length){
-    var tail=data.m_path[start+run];bool linked=false;
-    if(node.m_connectedTo!=null)for(int j=0;j<node.m_connectedTo.Length;j++)if(node.m_connectedTo[j]==tail){linked=true;break;}
-    if(!linked)continue;
-   }
+   var node=line.m_stops[end-1].m_segment;if(!PassengerSegmentAllowed(node))break;
+   added+=node.m_length;int count=end-index;
+   NearbyChecks++;
+   if(!line.m_stops[end].m_stop.CanStopHere() || !PassengerTransitionAllowed(node,trip.Onward))continue;
+   long walk;
+   if(!NearbyPublishedDistance(citizen,trip,node,out walk))continue;
+   if(walk-trip.Walk>NearbyExtraWalkLimit){NearbyTooFar++;continue;}
+   if(!NearbyFare(citizen,line,index,count,trip.Run))continue;
+   NearbyCertificates++;NearbyFarePasses++;
    long arrival=board;
-   if(!TimingAdd(ref arrival,line.m_stops[end].m_timeOffset-line.m_stops[index].m_timeOffset) || !TimingAdd(ref arrival,TimingWalk(distance,citizen.m_gameState)))continue;
-   long eta=NearbySuffix(citizen,start+run,arrival);if(eta<0)continue;
-   if(baseline==long.MinValue)baseline=OriginalForecast(citizen,first);
-   if(baseline<0 || eta>baseline || (best!=null && (eta>best.ETA || (eta==best.ETA && distance>=best.Walk))) ||
-      RideRevisits(data.m_path,start,run,line,index,count))continue;
-   if(StoppedServiceClosed(line,index,now))return null;
-   ulong length=(ulong)data.m_length-removed+added+(ulong)distance*2;
-   if(length>uint.MaxValue || data.m_path.Length-run+count>8192)continue;
-   best=new NearbyPlan(){Count=count,ETA=eta,Walk=distance,Length=length};
+   if(!TimingAdd(ref arrival,line.m_stops[end].m_timeOffset-line.m_stops[index].m_timeOffset))continue;
+   long eta=NearbySuffix(citizen,trip,arrival,walk);
+   if(eta<0 || eta>trip.ETA || (best!=null && (eta>best.ETA || (eta==best.ETA && walk>=best.Walk))) ||
+      RideRevisits(data.m_path,start,trip.Run,line,index,count))continue;
+   // The saved total includes both riding and walking in doubled walk units.
+   // Preserve all other components by applying only the changed components.
+   ulong length=(ulong)data.m_length-trip.ReplacedLength+added+(ulong)walk*2;
+   if(length>uint.MaxValue || data.m_path.Length-trip.Run+count>8192)continue;
+   best=new NearbyPlan{Count=count,ETA=eta,Walk=walk,Length=length,Handle=trip.Handle};
   }
   return best;
  }
- static bool PrepareNearby(CitizenData citizen,LineData line,int index,int count){
-  if(citizen==null || citizen.m_currentTransport!=null || citizen.m_timer>0 || citizen.m_currentStop==null || citizen.m_character==null || !citizen.m_character.m_atDestination)return false;
-  long baseline=long.MinValue;var plan=NearbyEvaluate(citizen,line,index,line.m_stops[index].m_stoppedVehicle,count,ref baseline);if(plan==null)return false;
+ static bool PrepareNearby(CitizenData citizen,LineData line,int index,NearbyPlan plan){
+  if(citizen.m_currentTransport!=null || citizen.m_timer>0 || citizen.m_currentStop==null ||
+     citizen.m_character==null || !citizen.m_character.m_atDestination ||
+     !Object.ReferenceEquals(plan.Handle,CIM2WalkTiming.PublishedStageWalkHandle(citizen.m_gameState)))return false;
+  int count=plan.Count;
   var data=citizen.m_transportPath;var original=data.m_path;var quotes=data.m_segmentCost;int start=citizen.m_transportIndex,run=NativeRun(original,start);
   var path=new S[original.Length-run+count];var costs=new long[path.Length];
   Array.Copy(original,0,path,0,start);Array.Copy(quotes,0,costs,0,start);

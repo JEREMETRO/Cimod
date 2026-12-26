@@ -3,7 +3,7 @@ def merge_helper(module, template, helper_name):
     from System import Array, SByte, Int32, Int64, Single, Double
     from Mono.Cecil import (TypeDefinition,MethodDefinition,FieldDefinition,ParameterDefinition,
         TypeReference,MethodReference,FieldReference,ArrayType,ByReferenceType,GenericInstanceType,GenericParameter,RequiredModifierType,OptionalModifierType,
-        MethodAttributes,FieldAttributes,ModuleReference,PInvokeInfo,InterfaceImplementation)
+        MethodAttributes,FieldAttributes,ModuleReference,PInvokeInfo,InterfaceImplementation,CustomAttribute)
     from Mono.Cecil.Cil import Instruction,OpCodes,VariableDefinition,ExceptionHandler
     def walk(ts):
         for t in ts:
@@ -51,6 +51,11 @@ def merge_helper(module, template, helper_name):
         nt=mapping[t];nt.BaseType=typ(t.BaseType)
         for f in t.Fields:
             nf=FieldDefinition(f.Name,f.Attributes,typ(f.FieldType));nt.Fields.Add(nf);mapping[f]=nf
+            for attr in f.CustomAttributes:
+                if str(attr.AttributeType.FullName) == 'System.ThreadStaticAttribute':
+                    if not f.IsStatic or attr.ConstructorArguments.Count or attr.Fields.Count or attr.Properties.Count:
+                        raise RuntimeError('Unsupported thread-static field metadata: ' + str(f.FullName))
+                    nf.CustomAttributes.Add(CustomAttribute(module.ImportReference(attr.Constructor)))
             if f.HasConstant:
                 nf.Constant=Int64(f.Constant) if str(f.FieldType.FullName)=='System.Int64' else (f.Constant if isinstance(f.Constant,str) else Int32(f.Constant))
         for m in t.Methods:

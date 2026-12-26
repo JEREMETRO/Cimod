@@ -35,8 +35,10 @@ internal static class BusGameAdapterHarness
             DepotData second = Depot(200, owner, type);
             DepotData third = Depot(300, owner, type);
             StopData firstStop = Blank<StopData>();
+            firstStop.m_prefabObject = Blank<StopObject>();
             firstStop.m_objectID = 101;
             StopData returning = Blank<StopData>();
+            returning.m_prefabObject = Blank<StopObject>();
             returning.m_objectID = 201;
             Line.m_objectID = 500;
             Line.m_complete = true;
@@ -242,18 +244,164 @@ internal static class BusGameAdapterHarness
     {
         try
         {
+            TimetableText.TestEnglish = false;
+            CheckConstruction();
+            CheckPreviewOwnership();
             CheckNativeTransfers();
             CheckCopyDirections();
+            CheckCrossModeCopy();
             CheckCityModeSwitch();
             CheckTransportModes();
             CheckProjectedSave();
-            System.Console.WriteLine("PASS bus game adapter: native rows, automatic secondary depot, save projection, map identity, reload and per-day legacy reconciliation.");
+            System.Console.WriteLine("PASS bus game adapter: six ownerless previews, native rows, automatic secondary depot, save projection, map identity, reload and per-day legacy reconciliation.");
             return 0;
         }
         catch (Exception error)
         {
             System.Console.Error.WriteLine(error);
             return 1;
+        }
+    }
+
+    private static void CheckConstruction()
+    {
+        foreach (string mode in new[] { "bus", "trolley", "tram", "waterbus", "metro", "monorail" })
+        {
+            var city = new City(true, mode);
+            LineData line = city.Line;
+            LineData.Stop[] finished = line.m_stops;
+            DepotData main = line.m_depot;
+            line.m_complete = false;
+            line.m_stops = null;
+            line.m_depot = null;
+            line.m_timeTables = new LineData.TimeTable[6];
+            for (int i = 0; i < 6; i++) line.m_timeTables[i] = TimetableDialog.GenerateDefaultTimetable(i);
+            Check(BusGameAdapter.CanEditLine(line), "The first click after creation must open the new editor.");
+            line.m_objectID = 0;
+            Check(!BusGameAdapter.CanEditLine(line), "A transient zero-id preview became editable.");
+            line.m_objectID = 500;
+            var defaults = (BusTimetableCopySource)Call("CopySource", line, false);
+            Check(defaults.Down.Length == 7 && defaults.Down[1].Length > 0,
+                "Native defaults failed to populate a newly created line.");
+            DaySchedule[] down = new DaySchedule[7], up = new DaySchedule[7];
+            for (int d = 0; d < 7; d++)
+            {
+                long start = (370 + d) * Minute + 17 * TimeSpan.TicksPerSecond;
+                down[d] = new DaySchedule(Direction.Down, d,
+                    new[] { ServicePeriod.Exact(start, start, 1, 2, 0) });
+                up[d] = new DaySchedule(Direction.Up, d, new[] { ServicePeriod.Single(start + 7 * Minute) });
+            }
+            foreach (int length in new[] { 0, 1, 2, 3, 5 })
+            {
+                if (length != 0)
+                {
+                    line.m_stops = new LineData.Stop[length];
+                    Array.Copy(finished, line.m_stops, length);
+                    line.m_depot = main;
+                }
+                bool dual = length >= 3;
+                if (length == 5)
+                {
+                    var original = line.m_timeTables;
+                    var invalid = (DaySchedule[])up.Clone();
+                    invalid[1] = new DaySchedule(Direction.Up, 1, new ServicePeriod[0]);
+                    bool rejected = false;
+                    try { Call("StoreUnfinished", line, down, invalid, false, original, null); }
+                    catch (TargetInvocationException ex) { if (!(ex.InnerException is ArgumentException)) throw; rejected = true; }
+                    Check(rejected && line.m_timeTables == original,
+                        "Unequal direction counts must fail before saving a partial line.");
+                }
+                if (length == 0 || length == 5)
+                    Call("StoreUnfinished", line, down, dual ? up : null, false, line.m_timeTables, null);
+                Check(BusGameAdapter.CanEditLine(line), "An unfinished route cannot be reopened.");
+                BusGameAdapter.EnsureRegistered(line);
+                Check(BusDualDispatch.GetSchedule(line, Direction.Down, 1) == null &&
+                    !BusDualDispatch.TryTickSpawning(line), "An unfinished route dispatched or registered.");
+                object loaded;
+                BusGameAdapter.BeginSave(city.State);
+                try
+                {
+                    object context = typeof(BusGameAdapter).GetField("saveContext", PrivateStatic).GetValue(null);
+                    loaded = Call("ReadEnvelope", Call("EncodeEnvelope", context), city.State.m_lastMapName);
+                }
+                finally { BusGameAdapter.EndSave(); }
+                var records = (SavedLineSchedule[])loaded.GetType().GetField("Schedules",
+                    BindingFlags.Instance | BindingFlags.NonPublic).GetValue(loaded);
+                Check(records.Length == 1 && records[0].StopIds.Length == length &&
+                    BusGameAdapter.MatchesNetworkDraft(line, records[0]), "An unfinished save lost its identity.");
+                Call("ClearNativeStates", city.State);
+                Call("Restore", city.State, loaded);
+                var draft = (BusTimetableCopySource)Call("CopySource", line, dual);
+                Check(draft.Down[3][0].StartTicks == down[3].Periods[0].StartTicks &&
+                    draft.Down[3][0].PreferSize == 2, "A partial line lost precision or size after save/reload.");
+                if (dual) Check(draft.Up[3][0].StartTicks == (length == 5 ? up : down)[3].Periods[0].StartTicks,
+                    "New secondary depot did not seed or preserve direction-specific times.");
+                Check(BusDualDispatch.GetSchedule(line, Direction.Down, 1) == null,
+                    "Reload published an unfinished route.");
+            }
+            line.m_stops = finished;
+            line.m_complete = true;
+            BusGameAdapter.EnsureRegistered(line);
+            Check(Departures(line, Direction.Down, 4)[0].Ticks == down[4].Periods[0].StartTicks &&
+                Departures(line, Direction.Up, 4)[0].Ticks == up[4].Periods[0].StartTicks,
+                "The first completed route did not use its precise direction weeks.");
+            var registered = BusDualDispatch.GetSchedule(line, Direction.Down, 1);
+            BusGameAdapter.EnsureRegistered(line);
+            Check(Object.ReferenceEquals(registered, BusDualDispatch.GetSchedule(line, Direction.Down, 1)),
+                "Completion registered the same route twice.");
+            Call("ClearNativeStates", city.State);
+            BusDualDispatch.Reset(city.State);
+        }
+        var pending = new City(false);
+        pending.Line.m_complete = false;
+        pending.Line.m_stops = null;
+        pending.Line.m_depot = null;
+        Call("SwitchCityMode", pending.State, true, pending.Line, null, null);
+        Check((bool)Call("IsCityLegacyMode", pending.State), "Lost an explicit legacy choice on a new line.");
+        Call("SwitchCityMode", pending.State, false, pending.Line, null, pending.Line.m_timeTables);
+        Check(!(bool)Call("IsCityLegacyMode", pending.State) &&
+            BusDualDispatch.GetSchedule(pending.Line, Direction.Down, 1) == null, "Reopening in new mode failed.");
+        System.Console.WriteLine("PASS construction: six modes, 0/1/2/3/5 stops, paired seconds, save/reload, completion, explicit mode.");
+    }
+
+    private static void CheckPreviewOwnership()
+    {
+        foreach (string mode in new[] { "bus", "trolley", "tram", "waterbus", "metro", "monorail" })
+        {
+            var city = new City(true, mode);
+            var real = city.Line;
+            var main = real.m_depot;
+            var other = (DepotData)real.m_stops[2].m_stop;
+            var preview = new LineData { m_gameState = city.State, m_type = real.m_type, m_complete = true,
+                                         m_depot = other, m_stops = (LineData.Stop[])real.m_stops.Clone() };
+            Check(preview.m_owner == null && !BusDualDispatch.CanonicalizeMain(preview), "Ownership guard failed");
+            for (int i = 0; i < 3; i++)
+            {
+                preview.m_depot = other;
+                BusGameAdapter.RestorePreviewMain(preview, real);
+                Check(preview.m_depot == main && preview.m_owner == null && preview.m_complete &&
+                    real.m_depot == main && main.m_lineCount == 0 && other.m_lineCount == 0, "Preview leaked state");
+            }
+            preview.m_depot = other;
+            preview.m_owner = Blank<CompanyData>();
+            BusGameAdapter.RestorePreviewMain(preview, real);
+            Check(preview.m_depot == other, "Foreign owner");
+            preview.m_owner = null;
+            preview.m_gameState = Blank<GameState>();
+            BusGameAdapter.RestorePreviewMain(preview, real);
+            Check(preview.m_depot == other, "Foreign world");
+            preview.m_gameState = city.State;
+            preview.m_objectID = 501;
+            BusGameAdapter.RestorePreviewMain(preview, real);
+            Check(preview.m_depot == other, "A real line was changed");
+            preview.m_objectID = 0;
+            preview.m_stops[0] = preview.m_stops[2];
+            BusGameAdapter.RestorePreviewMain(preview, real);
+            Check(preview.m_depot == other, "Stale preview");
+            preview.m_stops[0] = real.m_stops[0];
+            main.m_owner = Blank<CompanyData>();
+            BusGameAdapter.RestorePreviewMain(preview, real);
+            Check(preview.m_depot == other, "Foreign main");
         }
     }
 
@@ -291,6 +439,109 @@ internal static class BusGameAdapterHarness
             Check(!BusGameAdapter.MatchesNetworkDraft(otherMode.Line, records[0]),
                 "A different transport mode accepted a timetable for the same object and stop IDs.");
         }
+    }
+
+    private static void CheckCrossModeCopy()
+    {
+        string[] modes = { "bus", "trolley", "tram", "waterbus", "metro", "monorail" };
+        foreach (string origin in modes)
+        {
+            var city = new City(false, origin);
+            LineData from = city.Line;
+            BusGameAdapter.EnsureRegistered(from);
+            DaySchedule saved = BusDualDispatch.GetSchedule(from, Direction.Down, 1);
+            LineData.TimeTable[] tables = from.m_timeTables;
+            foreach (string target in modes)
+            {
+                var to = new LineData();
+                to.m_objectID = 501;
+                to.m_gameState = city.State;
+                to.m_owner = from.m_owner;
+                to.m_type = Blank<VehicleTypeObject>();
+                to.m_type.m_id = target;
+                foreach (bool complete in new[] { false, true })
+                {
+                    to.m_complete = complete;
+                    foreach (bool dual in new[] { false, true })
+                    {
+                        var draft = (BusTimetableCopySource)Call("CopySchedule", to, from, dual);
+                        Check(draft != null && draft.Down.Length == 7 && (draft.Up != null) == dual,
+                            "Missing source " + origin + " -> " + target);
+                        for (int day = 0; day < 7; day++)
+                        {
+                            Departure[] before = Departures(from, Direction.Down, day);
+                            for (int side = 0; side < (dual ? 2 : 1); side++)
+                            {
+                                var periods = (side == 0 ? draft.Down : draft.Up)[day];
+                                var rows = Calendar.ExpandDay(new DaySchedule((Direction)side, day, periods));
+                                Check(rows.Length == before.Length, "Cross-mode copy lost a departure.");
+                                for (int i = 0; i < rows.Length; i++)
+                                    Check(rows[i].Ticks == before[i].Ticks && rows[i].PreferSize == before[i].PreferSize &&
+                                        rows[i].TrainConfiguration == 0, "Changed time or vehicle size.");
+                            }
+                        }
+                    }
+                }
+                Check(from.m_timeTables == tables && BusDualDispatch.GetSchedule(from, Direction.Down, 1) == saved,
+                    "Copy published a new plan on the source line.");
+                to.m_owner = Blank<CompanyData>();
+                Check(Call("CopySchedule", to, from, false) == null, "Cross-company read.");
+                to.m_owner = from.m_owner;
+                to.m_gameState = Blank<GameState>();
+                Check(Call("CopySchedule", to, from, false) == null, "Cross-city read.");
+                to.m_gameState = city.State;
+                from.m_complete = false;
+                Check(Call("CopySchedule", to, from, false) == null, "Unfinished source.");
+                from.m_complete = true;
+                to.m_objectID = 0;
+                Check(Call("CopySchedule", to, from, false) == null, "Anonymous preview target.");
+                Check(Call("CopySchedule", from, from, false) == null, "Self copy.");
+            }
+        }
+
+        // Train-specific data can be retained behind the displayed row. It must
+        // not reappear when a player adjusts an interval after copying to a bus.
+        var metro = new City(true, "metro");
+        LineData source = metro.Line;
+        var destination = new LineData();
+        destination.m_gameState = metro.State;
+        destination.m_objectID = 999;
+        destination.m_owner = source.m_owner;
+        destination.m_type = Blank<VehicleTypeObject>();
+        destination.m_type.m_id = "bus";
+        const long first = 480 * Minute + 19 * TimeSpan.TicksPerSecond;
+        DaySchedule[] down = new DaySchedule[7], up = new DaySchedule[7];
+        for (int day = 0; day < 7; day++)
+        {
+            down[day] = new DaySchedule(Direction.Down, day, new[] { ServicePeriod.Exact(first, first, 1, 4, 3833) });
+            up[day] = new DaySchedule(Direction.Up, day, new[] { ServicePeriod.Exact(first+Minute, first+Minute, 1, 3, 0) });
+        }
+        string error;
+        Check(BusDualDispatch.TryRegister(source, down, up, out error), error);
+        var snapshot = (BusTimetableCopySource)Call("CopySchedule", destination, source, true);
+        Check(snapshot.Down[1][0].StartTicks == first && snapshot.Down[1][0].PreferSize == 0 &&
+            snapshot.Down[1][0].TrainConfiguration == 0 && snapshot.Up[1][0].StartTicks == first+Minute &&
+            snapshot.Up[1][0].PreferSize == 3, "Cross-mode configuration or direction mismatch.");
+        destination.m_type.m_id = "metro";
+        snapshot = (BusTimetableCopySource)Call("CopySchedule", destination, source, true);
+        Check(snapshot.Down[1][0].TrainConfiguration == 3833 && snapshot.Down[1][0].PreferSize == 4 &&
+            Departures(source, Direction.Down, 1)[0].TrainConfiguration == 3833, "Same-mode consist lost.");
+        var mixed = new[] { new LegacyDeparture(first, 4, 3833, 0), new LegacyDeparture(first + 10*Minute, 2, 0, 1) };
+        var imported = ServicePeriod.Imported(480, 510, 10, mixed);
+        ServicePeriod adjusted = imported.WithTiming(480, 510, 5, false, false);
+        var result = adjusted.WithoutTrainConfiguration();
+        Check(result.HeadwaySourceRows[0].TrainConfiguration == 0 && result.HeadwaySourceRows[1].PreferSize == 2 &&
+            result.ImportedRows[0].Ticks == first && result.ImportedRows[0].PreferSize == 0 &&
+            result.ImportedRows[0].TrainConfiguration == 0 && adjusted.HeadwaySourceRows[0].TrainConfiguration == 3833,
+            "Imported rows or preserved headways leaked custom consists.");
+        var pattern = ServicePeriod.WithVehiclePattern(first, first+20*Minute, 10, 4, 3833, mixed).WithoutTrainConfiguration();
+        Check(pattern.VehiclePattern[0].PreferSize == 0 && pattern.VehiclePattern[1].PreferSize == 2 &&
+            pattern.VehiclePattern[0].TrainConfiguration == 0 && mixed[0].TrainConfiguration == 3833, "Mixed vehicle pattern.");
+        var onlyCustom = new[] { mixed[0], new LegacyDeparture(first + 10*Minute, 4, 9999, 1) };
+        pattern = ServicePeriod.WithVehiclePattern(first, first+20*Minute, 10, 4, 3833, onlyCustom).WithoutTrainConfiguration();
+        Check(pattern.VehiclePattern == null && pattern.TrainConfiguration == 0 && pattern.PreferSize == 0,
+            "Uniform vehicle pattern cannot be serialized.");
+        System.Console.WriteLine("PASS route copies: 6 x 6 modes, new or complete, single or dual, custom trains and invalid sources.");
     }
 
     private static void CheckCopyDirections()

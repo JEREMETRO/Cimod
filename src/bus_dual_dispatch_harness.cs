@@ -101,6 +101,22 @@ public static class BusDualDispatchHarness
         Need(BusDualDispatch.IsPassengerStop(line,5) && !BusDualDispatch.IsPassengerStop(line,6) &&
              !BusDualDispatch.IsPassengerStop(line,3) && !BusDualDispatch.IsPassengerStop(line,0),
              "all garages reject boarding while a third garage can be passed on board");
+        // IDs select a bucket only, including after in-place edits and collisions.
+        LineData alias=Blank<LineData>();alias.m_objectID=line.m_objectID;
+        Need(!BusDualDispatch.TryNextBoard(alias,1,tick,-1,0,out next),"same id unrelated line");
+        line.m_objectID++;
+        Need(BusDualDispatch.TryNextBoard(line,1,tick,-1,0,out next) && next==tick,"id changed on registered object");
+        line.m_objectID--;
+        var prior=line.m_stops[4];var dest=line.m_stops[5];
+        prior.m_pathDirty=true;
+        Need(BusDualDispatch.TryNextBoard(line,5,tick,-1,0,out next) && next==-1,"dirty prefix");
+        prior.m_pathDirty=false;
+        dest.m_timeOffset=prior.m_timeOffset;
+        Need(BusDualDispatch.TryNextBoard(line,5,tick,-1,0,out next) && next==-1,"second passenger zero offset");
+        line.m_stops[4]=At(other,17);
+        Need(BusDualDispatch.TryNextBoard(line,5,tick,-1,0,out next) && next==tick+5*Minute,"first passenger zero offset");
+        line.m_stops[4]=prior;dest.m_timeOffset=22*Minute;
+        Need(BusDualDispatch.TryNextBoard(line,5,tick,-1,0,out next) && next==tick+10*Minute,"offset restoration");
         Need(BusDualDispatch.TryTickSpawning(line) && line.m_vehicles.Length==1,"down created one native road vehicle");
         Need(line.m_vehicles[0].m_nextStopIndex==1 && line.m_vehicles[0].m_waitingForPath==0 &&
              LineData.TestStartPath==0 && line.m_vehicles[0].m_departure==tick,"native downstream start");

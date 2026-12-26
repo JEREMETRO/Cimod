@@ -36,10 +36,12 @@ def installed_transit_settings(module):
 
 def ensure_routing_runtime(module, enabled):
     """On a Stage save, bootstrap the runtime or upgrade older installations."""
-    from arrival_patch import routing_runtime_version, _refresh_released_routing
+    from arrival_patch import routing_runtime_version, refresh_routing_runtime
     version=routing_runtime_version(module)
-    if version=='current':return False
-    if version in ('0.2.7','0.2.8','0.2.9','boarding','selection','0.3.2','access-v3','access-v4','access-v4-cohort','0.3.3'):return _refresh_released_routing(module, version)
+    if version=='current':
+        from simulation_path_liveness import migrate_shared_guard
+        return migrate_shared_guard(module)
+    if version in ('0.2.7','0.2.8','0.2.9','boarding','selection','0.3.2','access-v3','access-v4','access-v4-cohort','pre-candidate-refresh','pre-quality','pre-shared-transfer','pre-partial-station','serial-nsf','0.3.3','0.3.6'):return refresh_routing_runtime(module)
     if not enabled:return False
 
     from model_settings import TRANSIT_FIRST_DEPARTURE_BUFFER_DEFAULT, TRANSIT_SERVICE_GAP_DEFAULT
@@ -141,6 +143,10 @@ def install_transit_guards(module, max_lines, transit_service_enabled,
     mil.Append(Instruction.Create(OpCodes.Ldloc, current_var)); mil.Append(Instruction.Create(OpCodes.Brtrue, loop))
     mil.Append(done); mil.Append(Instruction.Create(OpCodes.Ldc_I4_1)); mil.Append(Instruction.Create(OpCodes.Ret))
     mil.Append(fail); mil.Append(Instruction.Create(OpCodes.Ldc_I4_0)); mil.Append(Instruction.Create(OpCodes.Ret))
+
+    # The line-count guard is a shared correctness fix, independent of optimization.
+    from simulation_path_liveness import repair_max_lines
+    repair_max_lines(module, path_action, segment_type)
 
     # Optional timetable-aware operating-hours guard.  This is kept
     # separate from max_lines: it reads every active day's timetable
@@ -379,9 +385,10 @@ def install_transit_guards(module, max_lines, transit_service_enabled,
     revise_transit(module, TRANSIT_SERVICE_HELPER_NAME,
                    TRANSIT_CANDIDATE_HELPER_NAME, MAX_LINES_HELPER_NAME)
     # The owner was verified before the first native edit above.
-    from arrival_patch import _install_arrival_margin
+    from arrival_patch import _install_arrival_margin, _upgrade_retired_stage_peer
     _install_arrival_margin(module, transit_service_enabled, transit_service_gap_minutes,
                            transit_first_departure_buffer_minutes, max_lines, refresh=False)
     owner=module.GetType('CIM2ArrivalMargin')
     if any(str(m.Name)=='RoutingCandidatePercent' for m in owner.Methods):
         configure_candidate_percent(module,saved_range)
+    _upgrade_retired_stage_peer(module)

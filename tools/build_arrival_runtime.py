@@ -5,7 +5,7 @@ root=Path(__file__).resolve().parents[1]
 from build_provenance import begin, finish
 out, provenance = begin(root, 'directional-arrival-runtime')
 csc=Path(os.environ['WINDIR'])/'Microsoft.NET/Framework/v4.0.30319/csc.exe'
-sources=[root/'src/runtime'/name for name in ('Contracts.cs','ArrivalMargin.cs','AsyncTransit.cs','TransitSearch.cs','TransitTiming.cs','TransitTimingShared.cs','BusRoutingBridge.cs','TransitTimedSearch.cs','TransitTimetableView.cs','TransitHeuristic.cs','TransitTopology.cs')]
+sources=[root/'src/runtime'/name for name in ('Contracts.cs','ArrivalMargin.cs','AsyncTransit.cs','TransitSearch.cs','TransitTiming.cs','TransitTimingShared.cs','BusRoutingBridge.cs','TransitTimedSearch.cs','TransitStationRead.cs','TransitTimetableView.cs','TransitHeuristic.cs','TransitTopology.cs')]
 dll=out/'ArrivalTemplate.dll'
 managed=Path(os.environ['CIM2_MANAGED_ROOT'])
 subprocess.run([str(csc),'/nologo','/noconfig','/nostdlib','/target:library','/optimize+',f'/out:{dll}',

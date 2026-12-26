@@ -45,13 +45,14 @@ public static partial class CIM2ArrivalMargin {
     if(duration>=0)ride=SearchWeight(work.Action,node,TimedWorkProxy(work,duration));
    }
    ulong basis=SearchAdd(label.Cost,ride),changedBasis=SearchAdd(basis,work.Action.m_groupPenalty);
-   int walkRow=CIM2WalkTiming.Row(work.WalkHandle,node);
-   for(int i=0;node.m_connectedFrom!=null && i<node.m_connectedFrom.Length;i++){
-    var from=node.m_connectedFrom[i] as TransportPathSegment;if(from==null)continue;
+   int walkRow=PlanningStationRow(work.Action,work.WalkHandle,node);
+   var predecessors=CIM2WalkTiming.PlanningLinks(work.WalkHandle,node,true);
+   for(int i=0;predecessors!=null && i<predecessors.Length;i++){
+    var from=predecessors[i] as TransportPathSegment;if(from==null)continue;
     var previous=work.Potentials[from];if(previous!=null && previous.Settled)continue;
     ulong prefix=from.m_line==node.m_line && from.m_stopIndex+1==node.m_stopIndex?basis:changedBasis;
     if(previous!=null && previous.Cost<=prefix)continue;
-    uint length=CIM2WalkTiming.From(work.WalkHandle,walkRow,i);if(length==uint.MaxValue)continue;
+    uint length=PlanningStationEdge(work.Action,work.WalkHandle,walkRow,i,true);if(length==uint.MaxValue)continue;
     ulong walk=TimedWalkCost(work,length);
     ulong cost=SearchAdd(prefix,walk);
     if(previous==null){

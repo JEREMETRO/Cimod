@@ -4,8 +4,9 @@ import os, shutil, subprocess, sys
 root = Path(__file__).resolve().parents[1]
 source = root / "src/runtime/BusTimetableSync.cs"
 assert source.exists(), "lockstep timetable action missing"
-out = root / "jobs/test_workspace/bus-timetable-sync"
-out.mkdir(parents=True, exist_ok=True)
+sys.path.insert(0,str(root / 'tools'))
+from build_provenance import begin, finish
+out, record = begin(root, 'bus-sync-test')
 managed = Path(os.environ.get("CIM2_TEST_MANAGED", r"D:/Program Files (x86)/Steam/steamapps/common/Cities in Motion 2/CIM2_Data/Managed"))
 fixture = root / "data/test_Assembly-CSharp.dll"
 framework = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework"
@@ -59,6 +60,7 @@ for name in ("UnityEngine","Assembly-CSharp-firstpass","SteamworksManaged","Ioni
 exe=out/"Harness.exe"
 subprocess.run([*compiler,"/r:"+str(out/"Assembly-CSharp.dll"),"/target:exe","/platform:x86","/out:"+str(exe),
                 str(root/"src/bus_timetable_sync_harness.cs")],check=True)
+finish(out,record,[out/"Template.dll",out/"Assembly-CSharp.dll",exe])
 subprocess.run([str(exe)],cwd=out,check=True,timeout=60)
 old=out/"original"
 old.mkdir(exist_ok=True)
@@ -68,4 +70,5 @@ shutil.copyfile(fixture,old/"Assembly-CSharp.dll")
 reader=old/"Receiver.exe"
 subprocess.run([*compiler,"/r:"+str(fixture),"/define:ORIGINAL_RECEIVER","/target:exe","/platform:x86",
                 "/out:"+str(reader),str(root/"src/bus_timetable_sync_harness.cs")],check=True)
+finish(out,record,[reader])
 subprocess.run([str(reader),str(out/"old-hello.bin")],cwd=old,check=True,timeout=60)

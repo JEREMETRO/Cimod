@@ -123,6 +123,21 @@ public static partial class CIM2ArrivalMargin {
  static S TimingNode(S[] path,int start,int count,LineData line,int index,int position){
   return position<start+count?line.m_stops[index+position-start].m_segment:path[position];
  }
+ static object StageWalkHandle(GameState state){return CIM2WalkTiming.GameWalkHandle(state)??CIM2WalkTiming.GameStationReadHandle(state);}
+ static int StageTransferDistance(object handle,GameState state,TransportPathSegment from,TransportPathSegment to,out long length){
+  if(CIM2WalkTiming.InspectStatus(handle,state)==1)return CIM2WalkTiming.TryGetDirectedTransferWalk(handle,from,to,out length);
+  int pair;uint doubled;int result=CIM2WalkTiming.TryReadStationTransfer(handle,state,from,to,out pair,out doubled);
+  if(result==0 && pair>=0)CIM2WalkTiming.PrioritizeStationPair(handle,state,pair);
+  length=result==1?doubled/2:0;return result;
+ }
+#if STAGE_TIMING
+ static int StagePlatformDistance(object handle,IStopData stop,GameState state,out long length){
+  if(CIM2WalkTiming.InspectStatus(handle,state)==1)return CIM2WalkTiming.TryGetPlatformWalk(handle,stop,state,out length);
+  int pair;uint doubled;int result=CIM2WalkTiming.TryReadStationPlatform(handle,state,stop,out pair,out doubled);
+  if(result==0 && pair>=0)CIM2WalkTiming.PrioritizeStationPair(handle,state,pair);
+  length=result==1?doubled/2:0;return result;
+ }
+#endif
  // Both templates compile this same recurrence, with no inter-helper reference.
  // A negative result means unknown/invalid, never a zero-time winning route.
  static long TimingArrival(S[] path,int start,int count,LineData replacement,int index,GameState state,
@@ -135,12 +150,18 @@ public static partial class CIM2ArrivalMargin {
  // A known boarding at the first unchanged transfer puts both alternatives
  // on the same scheduled service. Retain that evidence if later data is missing.
  static long StageTimingArrival(S[] path,int start,int count,LineData replacement,int index,GameState state,
-                                long initial,long departure,bool service,int gap,int buffer,int transfer,out long joined){
+                                long initial,long departure,bool service,int gap,int buffer,int transfer,out long joined,object publishedWalk=null){
   joined=-1;
 #endif
   if(path==null || start<0 || start>=path.Length || count<0 || start+count>path.Length || state==null)return -1;
   if(count>0 && (replacement==null || replacement.m_stops==null || index<0 || index+count>=replacement.m_stops.Length))return -1;
-  long time=initial;TransportPathSegment previous=null;object walkHandle=CIM2WalkTiming.GameWalkHandle(state);
+  long time=initial;TransportPathSegment previous=null;
+#if STAGE_TIMING
+  object walkHandle=publishedWalk??StageWalkHandle(state);
+  bool usePublished=publishedWalk!=null || CIM2WalkTiming.PlanningLayoutKey(walkHandle)!=null;
+#else
+  object walkHandle=StageWalkHandle(state);
+#endif
   for(int p=start;p<path.Length;p++){
    var node=TimingNode(path,start,count,replacement,index,p) as TransportPathSegment;
    if(node==null || !PassengerSegmentAllowed(node) || !PassengerTransitionAllowed(previous,node))return -1;
@@ -154,18 +175,31 @@ public static partial class CIM2ArrivalMargin {
 #endif
    if(previous!=null && !continuing){
     bool linked=false;long walk=0;
-    linked=CIM2WalkTiming.TryGetDirectedTransferWalk(walkHandle,previous,node,out walk)==1;
 #if STAGE_TIMING
-    int end=previous.m_stopIndex+1;
-    if(!linked && end<previous.m_line.m_stops.Length){
-     var stop=previous.m_line.m_stops[end].m_stop;
-     if(stop!=null && stop==node.m_line.m_stops[node.m_stopIndex].m_stop && stop.CanStopHere())
-      linked=CIM2WalkTiming.TryGetPlatformWalk(walkHandle,stop,state,out walk)==1;
+    int walkStatus=usePublished?CIM2WalkTiming.TryGetPublishedStageTransferWalk(walkHandle,state,previous,node,out walk):
+     StageTransferDistance(walkHandle,state,previous,node,out walk);
+#else
+    int walkStatus=StageTransferDistance(walkHandle,state,previous,node,out walk);
+#endif
+    linked=walkStatus==1;
+#if STAGE_TIMING
+    if(usePublished && !linked)return StageTimeUnknown;
+    if(!usePublished){
+     if(walkStatus==0 || walkStatus==2)return StageTimeUnknown;
+     int end=previous.m_stopIndex+1;
+     if(!linked && end<previous.m_line.m_stops.Length){
+      var stop=previous.m_line.m_stops[end].m_stop;
+      if(stop!=null && stop==node.m_line.m_stops[node.m_stopIndex].m_stop && stop.CanStopHere()){
+       int platform=StagePlatformDistance(walkHandle,stop,state,out walk);
+       if(platform==0 || platform==2)return StageTimeUnknown;
+       linked=platform==1;
+      }
+     }
+     // Only a matched replacement prefix can inherit the planned walk at
+     // its first unchanged segment. Nearby alighting evaluates its own walk.
+     if(!linked && count>0 && p==start+count)
+      linked=InheritTransferWalk(path[p-1] as TransportPathSegment,previous,node,out walk);
     }
-    // Only a matched replacement prefix can inherit the planned walk at
-    // its first unchanged segment. Nearby alighting evaluates its own walk.
-    if(!linked && count>0 && p==start+count)
-     linked=InheritTransferWalk(path[p-1] as TransportPathSegment,previous,node,out walk);
 #endif
     if(!linked || !TimingAdd(ref time,TimingWalk(walk,state)))return -1;
    }

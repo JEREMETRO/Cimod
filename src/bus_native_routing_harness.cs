@@ -23,6 +23,10 @@ namespace CIM2.Bus
 {
     public static class BusDualDispatch
     {
+        internal static bool NeedsBoundaryCheck(LineData a,LineData b)
+        {
+            return (a!=null && a.Managed) || (b!=null && b.Managed);
+        }
         public static bool IsContinuationAllowed(LineData line, int from, int to)
         {
             return line == null || !line.Managed ||
@@ -80,10 +84,12 @@ internal static class BusNativeRoutingHarness
             Equal(false, BusNativeRouting.CanContinue(null, At(dual, 1), At(dual, 4)), "existing onboard plan cannot cross secondary garage");
             Equal(true, BusNativeRouting.CanContinue(null, At(ordinary, 1), At(ordinary, 4)), "ordinary same-line native ride retained");
             CitizenData passenger = new CitizenData { m_currentTransport = new LineData.Vehicle { Line = dual, Legacy = true } };
-            Equal(true, BusNativeRouting.CanContinue(passenger, At(dual, 2), At(dual, 3)),
-                "a passenger on a marked legacy trip may finish crossing the secondary garage");
+            Equal(true, BusNativeRouting.CanContinue(passenger, At(dual, 4), At(dual, 5)),
+                "legacy trips still serve valid consecutive slots within one direction");
+            Equal(false, BusNativeRouting.CanContinue(passenger, At(dual, 2), At(dual, 3)),
+                "legacy passengers must leave at the last public stop before the secondary garage");
             Equal(false, BusNativeRouting.CanTraverse(At(dual, 2), At(dual, 3)),
-                "the legacy exception does not unlock new path requests");
+                "a marked legacy vehicle cannot unlock a new cross-depot path");
             passenger.m_currentTransport.Line = ordinary;
             Equal(false, BusNativeRouting.CanContinue(passenger, At(dual, 2), At(dual, 3)), "another line's legacy trip is irrelevant");
             passenger.m_currentTransport.Line = dual;

@@ -47,6 +47,7 @@ class MinimalCopyPresentationTests(unittest.TestCase):
                     '缓存创意工坊地图，载入前检查地图文件。',
                     '同步线路和车站操作，检测到失步时暂停游戏。联机双方需使用相同的 DLL 并开启此项。',
                     '分批绘制线路、车辆和站点标记，修复大量对象同时显示时的缺失问题。',
+                    '开启后，可点击车辆或市民详情页的摄像机按钮进入第一人称视角。',
                 ] if cls is RepairsPage else [])
 
     def test_click_to_expand_groups_contain_actual_editors(self):

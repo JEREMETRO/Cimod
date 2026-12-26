@@ -1,201 +1,315 @@
-// Bounded two-worker transit scheduler; only enrolled Layer3 steps run here.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-
-
 using System.Threading;
 using A=PathManager.PathFindAction;
-using S=PathManager.Segment;
 using L=PathManager.Layer;
 using J=CIM2ArrivalMargin.TransitJob;
-using E=CIM2ArrivalMargin.Exclusion;
+
+// Workers only advance a prepared timed search. The native layer owner
+// prepares requests, processes graph actions, and publishes every result.
 public static class CIM2SimulationParallel {
- struct BoardKey:IEquatable<BoardKey>{
-  public int Index;public long Arrival;
-  public BoardKey(int index,long arrival){Index=index;Arrival=arrival;}
-  public bool Equals(BoardKey other){return Index==other.Index&&Arrival==other.Arrival;}
-  public override bool Equals(object other){return other is BoardKey&&Equals((BoardKey)other);}
-  public override int GetHashCode(){unchecked{return Index*397^(int)Arrival^(int)(Arrival>>32);}}
- }
- sealed class LineMemo {
-  public bool HasFirst;public BoardKey First;public long FirstValue;public Dictionary<BoardKey,long> More;
-  public bool TryGet(BoardKey key,out long value){if(More!=null)return More.TryGetValue(key,out value);if(HasFirst&&First.Equals(key)){value=FirstValue;return true;}value=0;return false;}
-  public void Store(BoardKey key,long value){
-   if(More!=null){if(More.Count>=512)More.Clear();More[key]=value;return;}
-   if(!HasFirst){First=key;FirstValue=value;HasFirst=true;return;}
-   More=new Dictionary<BoardKey,long>();More[First]=FirstValue;More[key]=value;
-  }
- }
- sealed class Effect {public bool Ready;public PathManager.Action Action;}
  sealed class Work {
-  public A Action;public J Job;public Worker Worker;public Work Previous;
-  public long Sequence,Epoch,PreviousSequence;public volatile bool Done,OffsetDone;
-  public bool NativeStarted;public Exception Error;
-  public readonly List<Effect> Effects=new List<Effect>();
-  public int EffectCount;
-  public void AddEffect(bool ready,PathManager.Action action){Effect effect;if(EffectCount==Effects.Count){effect=new Effect();Effects.Add(effect);}else effect=Effects[EffectCount];effect.Ready=ready;effect.Action=action;EffectCount++;}
-  public void ClearEffects(){for(int i=0;i<EffectCount;i++)Effects[i].Action=null;EffectCount=0;}
+  public J Job;
+  public long Epoch;
+  public volatile bool Done;
+  public bool Finished;
+  public Exception Error;
  }
  sealed class Worker {
-  public readonly Controller Owner;public readonly int Slot;
-  public readonly S[] Priority=new S[1024];public readonly AutoResetEvent Wake=new AutoResetEvent(false);
-  public readonly Work Reusable=new Work();
-  public volatile Work Assigned;public bool InUse;public volatile bool Exit;
-  public Thread Thread;public long Steps,BusyTicks,OffsetWaitTicks,NativeCalls;
-  public Worker(Controller c,int slot){Owner=c;Slot=slot;}
-  public void Start(){Thread=new Thread(Run);Thread.IsBackground=true;Thread.Name="CIM2 transit "+Slot;Thread.Start();}
+  readonly Controller owner;
+  readonly AutoResetEvent wake=new AutoResetEvent(false);
+  public volatile Work Assigned;
+  volatile bool exit;
+  Thread thread;
+  public long Steps,BusyTicks;
+
+  public Worker(Controller owner){this.owner=owner;}
+  public void Start(int slot){
+   if(slot==startupFailureAt)throw new InvalidOperationException("Forced transit worker startup failure");
+   var created=new Thread(Run);created.IsBackground=true;created.Name="CIM2 transit "+slot;
+   created.Start();thread=created;
+  }
+  public void Begin(Work item){Assigned=item;wake.Set();}
+  public void Shutdown(){if(thread!=null){exit=true;wake.Set();}}
+  public void Join(){if(thread!=null)thread.Join();wake.Close();}
   void Run(){
-   localWorker=this;
-   
-   while(true){Wake.WaitOne();if(Exit)break;Work w=Assigned;if(w==null)continue;localWork=w;
-    int n=Interlocked.Increment(ref active);Maximum(ref maxActive,n);long start=Stopwatch.GetTimestamp();
-    try{if(!CIM2ArrivalMargin.TryBatch(w.Action,Owner.Layer))throw new InvalidOperationException("Enrolled worker fell through to legacy Execute");}
-    catch(Exception e){w.Error=e;Interlocked.Increment(ref errors);}
+   Interlocked.Increment(ref residentWorkers);
+   try{RunSlices();}finally{Interlocked.Decrement(ref residentWorkers);}
+  }
+  void RunSlices(){
+   while(true){
+    wake.WaitOne();
+    if(exit)return;
+    Work item=Assigned;
+    Maximum(ref maxActive,Interlocked.Increment(ref active));
+    long start=Stopwatch.GetTimestamp();
+    try{
+     CIM2WalkTiming.EnterTimedRuntimeWork();
+     try{item.Finished=CIM2ArrivalMargin.ComputeTimedSlice(item.Job);}
+     finally{CIM2WalkTiming.ExitTimedRuntimeWork();}
+    }
+    catch(Exception e){item.Error=e;Interlocked.Increment(ref errors);}
     finally{
      BusyTicks+=Stopwatch.GetTimestamp()-start;Steps++;
-     lock(Owner.OffsetGate){w.Previous=null;w.OffsetDone=true;Monitor.PulseAll(Owner.OffsetGate);}
-     localWork=null;Interlocked.Decrement(ref active);w.Done=true;Owner.Changed.Set();
-     lock(Owner.Layer.m_queueLock)Monitor.PulseAll(Owner.Layer.m_queueLock);
+     Interlocked.Decrement(ref active);item.Done=true;
+     owner.Changed.Set();
     }
    }
-   localWork=null;localWorker=null;
   }
  }
+
  sealed class Controller {
-  public readonly L Layer;public readonly Worker[] Workers;public readonly object OffsetGate=new object();
-  public readonly AutoResetEvent Changed=new AutoResetEvent(false);public readonly ManualResetEvent Stopped=new ManualResetEvent(false);
-  public readonly Queue<Work> Pending=new Queue<Work>();public volatile bool StopRequested,Ended;
-  public long NextSequence,NextCommit=1,Epoch,NextStopPoll;public Work Last;public int ManagedId;public PathManager.Action Taken;public bool LegacyStarted;
-  public Controller(L layer,int count){Layer=layer;Workers=new Worker[count];for(int i=0;i<count;i++)Workers[i]=new Worker(this,i);}
-  public void Flush(bool wait){
-   while(Pending.Count!=0){Work w=Pending.Peek();if(!w.Done){if(!wait)return;Changed.WaitOne(20);CheckStop();continue;}
-    Exception issue=w.Error;
-    try{
-     if(w.Sequence!=NextCommit++||w.Epoch!=Epoch){Interlocked.Increment(ref orderErrors);throw new InvalidOperationException("FIFO/graph epoch violation");}
-     if(issue!=null)throw new InvalidOperationException("Parallel transit worker failed",issue);
-     // No queue lock held. Requeue rechecks Draining/IsCancelled under original JobGate.
-     for(int i=0;i<w.EffectCount;i++){Effect effect=w.Effects[i];if(effect.Ready)A.CIM2_ParallelPublish(effect.Action,Layer);else CIM2ArrivalMargin.Requeue(w.Job);}
-    }catch(Exception e){issue=e;CIM2ArrivalMargin.Cancel(w.Action);try{CIM2ArrivalMargin.Complete(w.Job,false);}finally{w.Action.m_result=null;w.Action.m_length=0;A.CIM2_ParallelPublish(w.Action,Layer);}}
-    finally{Pending.Dequeue();w.ClearEffects();w.Previous=null;w.Action=null;w.Job=null;w.Worker.InUse=false;w.Worker.Assigned=null;Interlocked.Increment(ref committed);}
-    if(issue!=null)throw new InvalidOperationException("Parallel transit commit failed",issue);
+  public readonly L Layer;
+  public readonly Worker[] Workers;
+  public readonly AutoResetEvent Changed;
+  public readonly ManualResetEvent Stopped;
+  public readonly Queue<Work> Ready=new Queue<Work>();
+  readonly Stack<Work> free=new Stack<Work>();
+  public volatile bool StopRequested;
+  public bool Faulted;
+  public PathManager.Action Executing;
+  public int ManagedId,Target=1;
+  public long Epoch;
+  long pressureWindow,lastSample,lastPressure,blockedTicks;
+  int blockedSlices;
+  bool measuring,wasBlocked;
+
+  public Controller(L layer,int count){
+   Layer=layer;Workers=new Worker[count];
+   try{
+    Changed=new AutoResetEvent(false);Stopped=new ManualResetEvent(false);
+    for(int i=0;i<count;i++){Workers[i]=new Worker(this);free.Push(new Work());free.Push(new Work());}
+   }catch{
+    foreach(Worker worker in Workers)if(worker!=null)worker.Join();
+    if(Changed!=null)Changed.Close();
+    if(Stopped!=null)Stopped.Close();
+    throw;
    }
   }
-  public void Dispatch(A action){
-   while(Pending.Count>=Workers.Length)FlushOne();
-   foreach(Work p in Pending)if(System.Object.ReferenceEquals(p.Action,action)){Flush(true);break;}
-   Worker worker=null;foreach(Worker candidate in Workers)if(!candidate.InUse){worker=candidate;break;}
-   if(worker==null)throw new InvalidOperationException("No private worker slot");
-   Work w=worker.Reusable;
-   lock(OffsetGate){Work previous=Last;long previousSequence=previous==null?0:previous.Sequence;
-    w.Action=action;w.Job=(J)action.CIM2_TransitJob;w.Worker=worker;w.Sequence=++NextSequence;w.Epoch=Epoch;w.Previous=previous;w.PreviousSequence=previousSequence;w.Done=false;w.OffsetDone=false;w.NativeStarted=false;w.Error=null;Last=w;
-   }
-   worker.InUse=true;Pending.Enqueue(w);Taken=null;worker.Assigned=w;Interlocked.Increment(ref dispatched);Maximum(ref maxPending,Pending.Count);worker.Wake.Set();
+  public bool Owns(A action){
+   foreach(Worker worker in Workers)
+    if(worker.Assigned!=null && Object.ReferenceEquals(worker.Assigned.Job.Action,action))return true;
+   foreach(Work item in Ready)
+    if(Object.ReferenceEquals(item.Job.Action,action))return true;
+   return false;
   }
-  void FlushOne(){
-   while(Pending.Count!=0&&!Pending.Peek().Done){Changed.WaitOne(20);CheckStop();}
-   Flush(false);
-  }
-  public void CancelActive(){foreach(Worker worker in Workers){Work w=worker.Assigned;if(w!=null)CIM2ArrivalMargin.Cancel(w.Action);}}
-  public bool CheckStop(){long now=Stopwatch.GetTimestamp();if(now>=NextStopPoll){NextStopPoll=now+Stopwatch.Frequency/50;if(L.CIM2_ParallelShouldStop()){StopRequested=true;CancelActive();}}return StopRequested;}
-  public void Finish(){
-   
-   StopRequested=true;CancelActive();try{while(Pending.Count!=0){try{Flush(true);}catch(Exception e){failed=true;UnityEngine.Debug.LogError(e);}}}finally{
-    
-    foreach(Worker worker in Workers){worker.Exit=true;if(worker.Thread!=null)worker.Wake.Set();}
-    foreach(Worker worker in Workers){if(worker.Thread!=null)worker.Thread.Join();worker.Wake.Close();}
-    Changed.Close();Last=null;Ended=true;Stopped.Set();
+  public void Collect(){
+   foreach(Worker worker in Workers){
+    Work item=worker.Assigned;
+    if(item==null || !item.Done)continue;
+    worker.Assigned=null;Ready.Enqueue(item);
    }
   }
- }
- [ThreadStatic]static Worker localWorker;[ThreadStatic]static Work localWork;
- static Controller latest;static long dispatched,committed,barriers,requeues,ready,errors,orderErrors,historicReads,nativeOverlaps,boardHits,boardMisses,boardPromotions;
- static int active,maxActive,maxPending,nativeActive,maxNativeActive;static volatile bool failed;
- public static readonly int Count=2;
- static void Maximum(ref int target,int value){int old=target;while(value>old){int actual=Interlocked.CompareExchange(ref target,value,old);if(actual==old)return;old=actual;}}
- public static int Outstanding {get{long d=Interlocked.Read(ref dispatched),c=Interlocked.Read(ref committed);long n=d-c;if(n<0)n=0;if(n>2)n=2;Controller value=latest;return (int)n+(value!=null&&value.Taken!=null?1:0);}}
- public static bool Failed {get{return failed;}}
- public static long BoardCached(A action,LineData line,int index,long arrival,int gap,int buffer){
-  if(Count==0)return CIM2ArrivalMargin.CIM2_SimBoardFor(action,line,index,arrival,gap,buffer);
-  J job=action.CIM2_TransitJob as J;if(job==null)return CIM2ArrivalMargin.NextBoard(line,index,arrival,gap,buffer);
-  LineMemo cache=job.BoardMemo[line] as LineMemo;
-  if(cache==null){if(job.BoardMemo.Count>=256)job.BoardMemo.Clear();cache=new LineMemo();job.BoardMemo[line]=cache;}
-  BoardKey key=new BoardKey(index,arrival);long value;
-  if(cache.TryGet(key,out value)){Interlocked.Increment(ref boardHits);return value;}
-  Interlocked.Increment(ref boardMisses);value=CIM2ArrivalMargin.NextBoard(line,index,arrival,gap,buffer);
-  bool promote=cache.More==null&&cache.HasFirst;cache.Store(key,value);if(promote)Interlocked.Increment(ref boardPromotions);return value;
- }
- public static bool TryDeferEnqueue(L layer,PathManager.Action action){
-  Work w=localWork;if(w==null)return false;
-  if(!System.Object.ReferenceEquals(layer,w.Worker.Owner.Layer)||!System.Object.ReferenceEquals(action,w.Action))throw new InvalidOperationException("Unexpected worker enqueue");
-  w.AddEffect(false,action);Interlocked.Increment(ref requeues);return true;
- }
- public static bool TryDeferReady(PathManager.Action action,L layer){
-  Work w=localWork;if(w==null)return false;
-  if(!System.Object.ReferenceEquals(action,w.Action)||!System.Object.ReferenceEquals(layer,w.Worker.Owner.Layer))throw new InvalidOperationException("Unexpected worker publication");
-  w.AddEffect(true,action);Interlocked.Increment(ref ready);return true;
- }
- public static S[] Priority(L layer){return localWorker==null?layer.m_priorityBuffer:localWorker.Priority;}
- public static int StartOffset(S segment){
-  Work w=localWork;if(w==null)return segment.m_startOffset;
-  lock(w.Worker.Owner.OffsetGate){if(segment.CIM2_OffsetSequence>w.Sequence){Interlocked.Increment(ref historicReads);return segment.CIM2_PreviousOffset;}return segment.m_startOffset;}
- }
- static void PrepareNative(A action,E bans){
-  Work w=localWork;if(w==null)return;if(w.NativeStarted)throw new InvalidOperationException("Multiple native searches in one enrolled step");
-  Controller c=w.Worker.Owner;long begin=Stopwatch.GetTimestamp();
-  lock(c.OffsetGate){
-   while(w.Previous!=null&&w.Previous.Sequence==w.PreviousSequence&&!w.Previous.OffsetDone)Monitor.Wait(c.OffsetGate);
-   w.Previous=null;
-   if(action.m_startSegments!=null)foreach(A.SegmentItem item in action.m_startSegments){S s=item.m_segment;if(s==null||!CIM2ArrivalMargin.Allowed(bans,null,s))continue;
-    if(s.CIM2_OffsetSequence!=w.Sequence){s.CIM2_PreviousOffset=s.m_startOffset;s.CIM2_OffsetSequence=w.Sequence;}
-    s.m_startOffset=item.m_offset;
-   }
-   w.NativeStarted=true;w.OffsetDone=true;Monitor.PulseAll(c.OffsetGate);
+  int Busy(){
+   int count=0;
+   foreach(Worker worker in Workers)if(worker.Assigned!=null)count++;
+   return count;
   }
-  w.Worker.OffsetWaitTicks+=Stopwatch.GetTimestamp()-begin;
- }
- public static void Native(A action,L layer,E bans){
-  if(localWork==null){action.CIM2_ExecuteArrivalSearch(layer,bans);return;}
-  PrepareNative(action,bans);localWorker.NativeCalls++;
-  int n=Interlocked.Increment(ref nativeActive);Maximum(ref maxNativeActive,n);if(n>1)Interlocked.Increment(ref nativeOverlaps);
-  try{if(localWorker.Slot==0)action.CIM2_ExecuteArrivalSearchP0(layer,bans);else action.CIM2_ExecuteArrivalSearchP1(layer,bans);}
-  finally{Interlocked.Decrement(ref nativeActive);}
- }
- public static void Run(L layer){
-  Controller c=new Controller(layer,Count);layer.CIM2_ParallelController=c;latest=c;c.ManagedId=Thread.CurrentThread.ManagedThreadId;
-  bool recover=false;try{
-   foreach(Worker worker in c.Workers)worker.Start();
-   while(!c.StopRequested&&!layer.m_destroyed){
-    if(c.CheckStop())break;
-    c.Flush(false);PathManager.Action action=null;
-    lock(layer.m_queueLock){
-     if(layer.m_queueFirst==null&&!c.StopRequested&&!layer.m_destroyed)Monitor.Wait(layer.m_queueLock,1);
-     if(layer.m_queueFirst!=null){action=layer.m_queueFirst;layer.m_queueFirst=action.m_next;if(layer.m_queueFirst==null)layer.m_queueLast=null;action.m_next=null;c.Taken=action;c.LegacyStarted=false;}
+  public bool HasWork(){return Ready.Count>0 || Busy()>0;}
+  public void ObservePressure(long now,bool blocked){
+   if(!measuring){measuring=true;pressureWindow=lastSample=lastPressure=now;}
+   if(now-pressureWindow>=Stopwatch.Frequency/4){pressureWindow=now;blockedTicks=0;blockedSlices=0;}
+   if(wasBlocked){
+    long elapsed=now-lastSample;
+    blockedTicks+=elapsed;
+   }
+   if(blocked && !wasBlocked)blockedSlices++;
+   if(blocked || wasBlocked)lastPressure=now;
+   lastSample=now;wasBlocked=blocked;
+   // One short burst can use the second slot before a periodic sample.
+   // More slots require sustained work on the queue owner in the window.
+   int next=Target;
+   if(Target<Workers.Length && blocked){
+    if(Target==1 && (blockedTicks>=Math.Max(1,Stopwatch.Frequency/500) || blockedSlices>=4))next++;
+    if(Target>1 && blockedTicks>=Math.Max(1,Stopwatch.Frequency/50) && blockedSlices>=6)next++;
+   }
+   if(!blocked && Target>1 && now-lastPressure>=Stopwatch.Frequency+Stopwatch.Frequency/2)next--;
+   if(next==Target)return;
+   Target=next;pressureWindow=lastPressure=now;blockedTicks=0;blockedSlices=0;
+   Interlocked.Exchange(ref workerTarget,next);Interlocked.Increment(ref workerTargetChanges);
+  }
+  bool HasPassengerBacklog(){
+   if(!Monitor.TryEnter(Layer.m_queueLock,0))return false;
+   try{
+    var next=Layer.m_queueFirst as A;
+    var job=next==null?null:next.CIM2_TransitJob as J;
+    return job!=null && job.ServiceEnabled;
+   }finally{Monitor.Exit(Layer.m_queueLock);}
+  }
+  public bool Dispatch(J job){
+   if(StopRequested || Faulted || Owns(job.Action))return false;
+   Collect();
+   if(Busy()==0 && !HasPassengerBacklog()){
+    Interlocked.Increment(ref inlineSlices);return false;
+   }
+   if(Busy()>=Target || free.Count==0){
+    // The layer owner is a productive executor too. It still flushes every
+    // worker before native graph mutation, but never parks for a free slot.
+    ObservePressure(Stopwatch.GetTimestamp(),true);
+    if(Busy()>=Target || free.Count==0){
+     Interlocked.Increment(ref ownerAssists);
+     Interlocked.Increment(ref inlineSlices);return false;
     }
-    if(action==null)continue;
-    A path=action as A;
-    if(path!=null&&path.CIM2_TransitJob is J)c.Dispatch(path);
-    else {c.Flush(true);Interlocked.Increment(ref barriers);c.Epoch++;c.LegacyStarted=true;action.Execute(layer);c.Taken=null;c.LegacyStarted=false;}
    }
-  }catch(Exception e){recover=!c.StopRequested&&!layer.m_destroyed&&!L.CIM2_ParallelShouldStop();failed=true;UnityEngine.Debug.LogError(e);
-   // An invoked legacy action must not be replayed after a partial mutation.
-   if(c.LegacyStarted&&c.Taken!=null){try{A.CIM2_ParallelPublish(c.Taken,layer);}finally{c.Taken=null;}}
+   foreach(Worker worker in Workers){
+    if(worker.Assigned!=null)continue;
+    if(!CIM2ArrivalMargin.PinTimedSlice(job))return false;
+    Work item=free.Pop();
+    item.Job=job;item.Epoch=Epoch;item.Done=item.Finished=false;item.Error=null;
+    Interlocked.Increment(ref dispatched);Maximum(ref maxPending,Workers.Length*2-free.Count);
+    worker.Begin(item);return true;
+   }
+   return false;
   }
-  finally{
-   try{c.Finish();}catch(Exception e){failed=true;UnityEngine.Debug.LogError(e);c.Ended=true;c.Stopped.Set();}
-   if(System.Object.ReferenceEquals(latest,c))latest=null;
+  void CancelPending(){
+   foreach(Worker worker in Workers)
+    if(worker.Assigned!=null)CIM2ArrivalMargin.Cancel(worker.Assigned.Job.Action);
+   foreach(Work item in Ready)CIM2ArrivalMargin.Cancel(item.Job.Action);
   }
-  // Stopped is signalled before serial recovery, so OnDestroy cannot deadlock.
-  if(recover&&!layer.m_destroyed&&!L.CIM2_ParallelShouldStop()){
-   if(c.Taken!=null)lock(layer.m_queueLock){if(!layer.m_destroyed){c.Taken.m_next=layer.m_queueFirst;layer.m_queueFirst=c.Taken;if(layer.m_queueLast==null)layer.m_queueLast=c.Taken;Monitor.PulseAll(layer.m_queueLock);}c.Taken=null;}
-   layer.CIM2_SerialThreadFunction();
+  void Publish(){
+   while(Ready.Count>0){
+    Work item=Ready.Dequeue();
+    try{
+     if(item.Epoch!=Epoch){Interlocked.Increment(ref orderErrors);Faulted=failed=true;}
+     if(item.Error!=null){Faulted=failed=true;UnityEngine.Debug.LogError(item.Error);}
+     if(StopRequested || Layer.m_destroyed)CIM2ArrivalMargin.Cancel(item.Job.Action);
+     CIM2ArrivalMargin.ResumeTimedSlice(item.Job,item.Finished,Faulted || L.CIM2_ParallelMultiplayer());
+    }catch(Exception e){Faulted=failed=true;Interlocked.Increment(ref errors);UnityEngine.Debug.LogError(e);}
+    finally{item.Job=null;item.Error=null;free.Push(item);Interlocked.Increment(ref committed);}
+   }
+  }
+  public void Flush(bool wait){
+   do{
+    Collect();Publish();
+    if(!wait || !HasWork())return;
+    if(StopRequested || Layer.m_destroyed || L.CIM2_ParallelShouldStop())CancelPending();
+    Changed.WaitOne(20);
+   }while(true);
+  }
+  public void EndAdmission(){if(wasBlocked)ObservePressure(Stopwatch.GetTimestamp(),false);}
+  public PathManager.Action Take(){
+   lock(Layer.m_queueLock){
+    if(StopRequested || Layer.m_destroyed)return null;
+    PathManager.Action action=Layer.m_queueFirst;
+    if(action==null){
+     if(!HasWork())Monitor.Wait(Layer.m_queueLock,1);
+     return null;
+    }
+    Layer.m_queueFirst=action.m_next;
+    if(Layer.m_queueFirst==null)Layer.m_queueLast=null;
+    action.m_next=null;return action;
+   }
+  }
+  public void RequestStop(){
+   StopRequested=true;
+   lock(Layer.m_queueLock)Monitor.PulseAll(Layer.m_queueLock);
+  }
+  public void Finish(){
+   StopRequested=true;
+   try{CancelPending();Flush(true);}
+   finally{CloseWorkers();}
+  }
+  public void CloseWorkers(){
+   foreach(Worker worker in Workers)worker.Shutdown();
+   foreach(Worker worker in Workers)worker.Join();
+   Changed.Close();Stopped.Set();
+  }
+ }
+
+ [ThreadStatic]static Controller current;
+ static readonly object controllersGate=new object();
+ static readonly List<Controller> controllers=new List<Controller>();
+ static readonly int workerLimit=Math.Min(4,Math.Max(1,Environment.ProcessorCount-2));
+ static int workerTarget,workerTargetChanges;
+ static long dispatched,committed,barriers,errors,orderErrors,nativeOverlaps;
+ static long inlineSlices,ownerAssists,startupFailures;
+ // The CLR fixture is the only caller that sets a nonnegative fault slot.
+ static int startupFailureAt=-1,residentWorkers;
+ static int active,maxActive,maxPending;
+ static volatile bool failed;
+
+ static void Maximum(ref int target,int value){
+  int old=target;
+  while(value>old){
+   int actual=Interlocked.CompareExchange(ref target,value,old);
+   if(actual==old)return;
+   old=actual;
+  }
+ }
+ public static int Outstanding {
+  get{return (int)Math.Max(0,Interlocked.Read(ref dispatched)-Interlocked.Read(ref committed));}
+ }
+ public static bool Failed {get{return failed;}}
+ public static bool Enabled(){
+  return Environment.GetEnvironmentVariable("CIM2_SIM_TIMED_WORKERS")!="0";
+ }
+ public static bool TrySchedule(J job,L layer){
+  Controller c=current;
+  return c!=null && c.Layer==layer && c.Executing==job.Action && !c.StopRequested && !c.Faulted &&
+         !L.CIM2_ParallelMultiplayer() && c.Dispatch(job);
+ }
+ public static bool TryRun(L layer){
+  int workers=CIM2WalkTiming.ReserveTimedRuntimeWorkers(workerLimit);
+  if(workers==0)return false;
+  Controller c=null;
+  bool entered=false;
+  try{
+   c=new Controller(layer,workers);
+   c.ManagedId=Thread.CurrentThread.ManagedThreadId;
+   lock(controllersGate){controllers.Add(c);layer.CIM2_ParallelController=c;}
+   for(int i=0;i<c.Workers.Length && !c.StopRequested && !layer.m_destroyed;i++)c.Workers[i].Start(i);
+   entered=true;
+   current=c;Interlocked.Exchange(ref workerTarget,c.Target);
+   Run(c);
+  }catch(Exception){
+   if(entered)throw;
+   // No action has been removed from the native queue. The injected entry
+   // returns to the original Layer.ThreadFunction after cleanup.
+   Interlocked.Increment(ref startupFailures);failed=true;
+  }finally{
+   try{
+    if(c!=null){
+     try{if(entered)c.Finish();else c.CloseWorkers();}
+     finally{
+      current=null;
+      lock(controllersGate){layer.CIM2_ParallelController=null;controllers.Remove(c);}
+     }
+    }
+   }finally{CIM2WalkTiming.ReleaseTimedRuntimeWorkers(workers);}
+  }
+  return entered || (c!=null && c.StopRequested) || layer.m_destroyed || L.CIM2_ParallelShouldStop();
+ }
+ static void Run(Controller c){
+  L layer=c.Layer;
+  while(!c.StopRequested && !layer.m_destroyed && !L.CIM2_ParallelShouldStop()){
+   if(c.Faulted || L.CIM2_ParallelMultiplayer())c.Flush(true);
+   if(c.Target>1)c.ObservePressure(Stopwatch.GetTimestamp(),false);
+   var action=c.Take();
+   if(action==null){c.Flush(false);if(c.HasWork())c.Changed.WaitOne(1);continue;}
+   var path=action as A;
+   if(path!=null && path.CIM2_TransitJob is J){
+    if(c.Owns(path)){Interlocked.Increment(ref orderErrors);c.Faulted=failed=true;continue;}
+   }else{
+    // Native readiness sentinels and graph actions follow all active slices.
+    c.Flush(true);Interlocked.Increment(ref barriers);c.Epoch++;
+   }
+   try{c.Executing=action;action.Execute(layer);}
+   catch(Exception e){failed=true;Interlocked.Increment(ref errors);UnityEngine.Debug.LogError(e);}
+   finally{c.Executing=null;c.EndAdmission();}
+   c.Flush(false);
   }
  }
  public static void Stop(L layer){
-  Controller c=layer.CIM2_ParallelController as Controller;if(c==null)return;
-  
-  c.StopRequested=true;c.CancelActive();lock(layer.m_queueLock)Monitor.PulseAll(layer.m_queueLock);
-  if(Thread.CurrentThread.ManagedThreadId!=c.ManagedId)c.Stopped.WaitOne();layer.CIM2_ParallelController=null;
+  var c=layer.CIM2_ParallelController as Controller;
+  if(c==null)return;
+  c.RequestStop();
+  if(Thread.CurrentThread.ManagedThreadId!=c.ManagedId)c.Stopped.WaitOne();
  }
- public static void StopAll(){Controller c=latest;if(c!=null)Stop(c.Layer);}
+ public static void StopAll(){
+  Controller[] snapshot;
+  lock(controllersGate)snapshot=controllers.ToArray();
+  foreach(Controller c in snapshot)c.RequestStop();
+  foreach(Controller c in snapshot)if(Thread.CurrentThread.ManagedThreadId!=c.ManagedId)c.Stopped.WaitOne();
+ }
 }

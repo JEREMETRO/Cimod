@@ -10,7 +10,7 @@ ROOT_FILES = frozenset({
     'CIM2_Modifier.py', 'CIM2_Modifier.spec', 'CHANGELOG.md', 'CONTRIBUTING.md',
     'LICENSE', 'SECURITY.md',
     '.github/ISSUE_TEMPLATE/bug_report.md', '.github/pull_request_template.md',
-    'NOTICE', 'README.md', 'THIRD_PARTY_NOTICES.md', 'VERSION',
+    'NOTICE', 'README.md', 'RELEASE_NOTES.md', 'THIRD_PARTY_NOTICES.md', 'VERSION',
     'build_portable.ps1', 'Cimod.py', 'publish_release.ps1',
     'requirements-build.txt', 'run_modifier.ps1',
 })
@@ -19,17 +19,19 @@ PUBLIC_DOCS = frozenset({
     'docs/architecture.md', 'docs/map-recovery-ui.md',
     'docs/multiplayer-sync-repair.md', 'docs/simulation-optimization.md',
     'docs/releases/0.3.3-acceptance.md', 'docs/releases/0.3.4-acceptance.md',
-    'docs/releases/0.3.5-acceptance.md',
+    'docs/releases/0.3.5-acceptance.md', 'docs/usage.md', 'docs/troubleshooting.md',
+    'docs/assets/logo.png',
+    *(f'docs/assets/screenshots/{name}.png' for name in ('daily', 'preferences', 'repairs', 'transit')),
 })
 PUBLIC_TOOLS = frozenset({
     'build_arrival_runtime.py', 'build_bus_runtime.py', 'build_bus_signatures.py',
     'build_bus_icon.py', 'build_provenance.py', 'build_autosave_runtime.py', 'build_autosave_signatures.py',
     'build_hidpi_runtime.py', 'build_hidpi_signatures.py', 'build_managed_scan.py',
-    'build_map_recovery.py', 'build_multiplayer_runtime.py', 'build_object_display.py',
+    'build_map_recovery.py', 'build_multiplayer_runtime.py', 'build_object_display.py', 'build_pov.py',
     'build_runtime64_payload.py', 'build_simulation_optimization.py',
     'build_stage_runtime.py', 'build_stage_signatures.py', 'build_vehicle_recovery.py',
     'build_walk_timing.py', 'export_public_source.py', 'measure_ui.py',
-    'product_ui_probe.py', 'restore_cim2_icons.py',
+    'product_ui_probe.py', 'restore_cim2_icons.py', 'import_classic293.py',
     'run_validation.py', 'verify_runtime64_package.py',
 })
 PRIVATE_SOURCE_TOOLS = frozenset({
@@ -38,7 +40,7 @@ PRIVATE_SOURCE_TOOLS = frozenset({
     'inspect_stop_times.py',
 })
 SOURCE_SUFFIXES = frozenset({'.py', '.cs', '.cpp', '.h', '.hpp', '.def'})
-SOURCE_DIRS = frozenset({'application', 'inspection', 'native', 'runtime', 'ui'})
+SOURCE_DIRS = frozenset({'application', 'classic293', 'inspection', 'native', 'runtime', 'ui'})
 SOURCE_ASSETS = frozenset({
     'src/native/steam64/LICENSE.upstream', 'src/native/steam64/README.md',
     'src/native/steam64/contract.json', 'src/native/steam64/sdk-manifest.json',
@@ -65,6 +67,9 @@ def is_public(name):
         return path.name in PUBLIC_TOOLS
     if parts[:-1] == ('tools', 'simulation_pacing'):
         return path.name in {'README.md', 'SimulationPacing.cs', 'PacingChecks.cs'}
+    if parts[:-1] == ('tools', 'routing_replay'):
+        return path.name in {'test_choice_tradeoffs.py', 'test_label_hash_distribution.py',
+                              'test_line_view_pool.py', 'test_poll_linear_ready.py'}
     if parts[:-1] == ('src', 'ui', 'assets', 'branding'):
         return path.name in BRAND_FILES
     if parts[0] == 'src' and path.suffix in SOURCE_SUFFIXES:

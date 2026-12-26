@@ -95,12 +95,26 @@ public static class OfflineRestoreHarness
         var originals=single.m_timeTables;var legacyTables=legacy.m_timeTables;
         var other=City(); var otherLine=Line(other,99,false); var otherSave=Save(Record(otherLine,false));
         Check(Restore(other,otherSave,"Map",Day.Ticks,out ids)==1,"other city");
-        var save=Save(Record(single,false),Record(dual,false),Record(legacy,true));
+        var empty=Line(city,4,false);
+        empty.m_complete=false;empty.m_stops=null;empty.m_depot=null;
+        var pending=Line(city,5,true);pending.m_complete=false;
+        var emptyRecord=new SavedLineSchedule(4,0,0,-1,new uint[0],false,Week(Direction.Down,0),null,
+            new LegacyTimetable[0],-1,-1);
+        var save=Save(Record(single,false),Record(dual,false),Record(legacy,true),emptyRecord,Record(pending,false));
         Check(Restore(city,save,"Map",Day.Ticks,out ids)==1 && ids.Length==3 && ids[0]==1 && ids[2]==3,"restored all");
         Check(BusDualDispatch.HasRoutingSchedule(single) && BusDualDispatch.HasRoutingSchedule(dual) &&
             !BusDualDispatch.HasRoutingSchedule(legacy) && legacy.m_timeTables==legacyTables,"modes");
         Boarding(single,1,332,337);Boarding(dual,1,327,328);Boarding(dual,4,327,329);
         long missing;Check(BusDualDispatch.TryNextBoard(single,-1,-1,-1,0,out missing) && missing==-1,"handled invalid stop");
+        Check(BusDualDispatch.GetSchedule(empty,Direction.Down,1)==null &&
+            BusDualDispatch.GetSchedule(pending,Direction.Down,1)==null &&
+            !BusDualDispatch.HasRoutingSchedule(empty) && !BusDualDispatch.HasRoutingSchedule(pending),
+            "empty or unfinished service published");
+        var cursor=new SavedLineSchedule(4,0,0,-1,new uint[0],false,Week(Direction.Down,0),null,
+            new LegacyTimetable[0],Day.Ticks,-1);
+        Check(Restore(city,Save(Record(dual,false),cursor),"Map",Day.Ticks,out ids)<0,
+            "unfinished line cannot restore a vehicle departure cursor");
+        Boarding(dual,4,327,329);
         var vehicle=single.m_vehicles[0]; vehicle.m_depotVehicle=Blank<DepotData.Vehicle>();
         vehicle.m_depotVehicle.m_depot=single.m_depot;vehicle.m_departure=Day.Ticks+328*Minute;
         long time;vehicle.m_nextDeparture=0;

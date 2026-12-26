@@ -22,11 +22,22 @@ namespace CIM2.Bus
             internal readonly Dictionary<LineData, Plan> ByLine;
             internal readonly Dictionary<DepotData, List<Plan>> ByDepot = new Dictionary<DepotData, List<Plan>>();
 
+            // A hit proves only registry membership. NativeOnly, stop contents,
+            // offsets and path dirtiness must still be read from the live objects.
+            internal readonly Plan[] Direct = new Plan[1024];
+            internal Plan Lookup(LineData line)
+            {
+                if(line==null)return null;
+                Plan p=Direct[line.m_objectID & 1023u];
+                if(p!=null && Object.ReferenceEquals(p.Line,line))return p;
+                return ByLine.TryGetValue(line,out p) ? p : null;
+            }
             internal PlanRegistry(Dictionary<LineData, Plan> byLine)
             {
                 ByLine = byLine;
                 foreach (Plan plan in byLine.Values)
                 {
+                    Direct[plan.Line.m_objectID & 1023u]=plan;
                     if (plan.Split < 0 || plan.Offline) continue;
                     AddDepot(plan.Main, plan);
                     AddDepot(plan.Secondary, plan);
@@ -88,8 +99,18 @@ namespace CIM2.Bus
         }
         static Plan FindRaw(LineData line)
         {
-            Plan plan;
-            return line != null && plans.TryGetValue(line,out plan) ? plan : null;
+            return ((PlanRegistry)Thread.VolatileRead(ref publishedPlans)).Lookup(line);
+        }
+        // All the segment restrictions are specific to split plans. A single
+        // registry read covers both ends. A split plan always takes the full path.
+        internal static bool NeedsBoundaryCheck(LineData first,LineData second)
+        {
+            PlanRegistry registry=(PlanRegistry)Thread.VolatileRead(ref publishedPlans);
+            Plan p=registry.Lookup(first);
+            if(p!=null && p.Split>=0)return true;
+            if(Object.ReferenceEquals(first,second))return false;
+            p=registry.Lookup(second);
+            return p!=null && p.Split>=0;
         }
         static Plan Find(LineData line)
         {
@@ -527,6 +548,58 @@ namespace CIM2.Bus
                 if(dir==0)p.Line.m_lastDeparture=c.Last;
             }
         }
+        // Native final-stop priority compares only m_nextDeparture reservations.
+        // A depot trip approaching the same platform owns its slot in m_departure.
+        // Check once, after the native size, condition and ETA gates, before either
+        // the returner's reservation or the line's departure cursor is advanced.
+        public static bool CanReserveLoop(LineData line,LineData.Vehicle candidate,int first,int last,
+            long nativeArrival,long[] lengths)
+        {
+            Plan p=Find(line);
+            if(p==null || p.Split>=0 || p.Offline || !Bound(p) || line.m_type.m_waterVehicle ||
+                first<=0 || last<=first || last>=p.Stops.Length ||
+                !Object.ReferenceEquals(p.Stops[first].m_stop,p.Stops[last].m_stop))return true;
+            // Native adds the source table index in ticks to break simultaneous ties.
+            long slot=line.m_nextDeparture/TimeSpan.TicksPerSecond;
+            bool newerTrip=false;
+            foreach(LineData.Vehicle v in line.m_vehicles)
+            {
+                if(v==null || v==candidate || v.m_departure<=0 ||
+                    v.m_departure/TimeSpan.TicksPerSecond>=slot || !IsTripFrom(line,v,p.Main))continue;
+                // Include any exit waypoints and the normal dwell at the first
+                // passenger stop. Do not count trips on the return leg to the depot.
+                if((v.m_nextStopIndex>0 && v.m_nextStopIndex<=first) || v.m_waitingForPath==first)return false;
+                if(v.m_nextStopIndex>first && v.m_nextStopIndex<=last &&
+                    v.m_departure/TimeSpan.TicksPerSecond>candidate.m_departure/TimeSpan.TicksPerSecond)
+                    newerTrip=true;
+            }
+            // Once a newer service has cleared the platform, native may substitute
+            // a much more distant bus. Its terminal offset can belong to an older
+            // traversal. Reuse the condition check's distance prefix, omitting the
+            // partly travelled leg. Never change the offsets used by passengers.
+            if(!newerTrip || p.Main.m_freeVehicles<=0 || line.m_departureOffset<=0)return true;
+            long now=line.m_gameState.m_simulationTime.Ticks;
+            long budget=Math.Max(line.m_nextDeparture-now,line.m_departureOffset);
+            if(nativeArrival-now<=budget)
+            {
+                int next=candidate.m_nextStopIndex;
+                if(lengths==null || lengths.Length!=p.Stops.Length+1 || next<=0 || next>=last ||
+                    line.m_type.m_averageSpeed<=0 || line.m_type.m_stopTime<0 ||
+                    line.m_gameState.m_frameTimeSpan<=0)return true;
+                long distance=lengths[last]-lengths[next];
+                if(distance<=0 || distance>Int32.MaxValue)return true;
+                int dwell=0;
+                for(int i=next;i<last;i++)if(p.Stops[i].m_stop.CanStopHere())dwell++;
+                long remaining=line.m_type.CalculateDuration((int)distance,dwell,line.m_gameState.m_frameTimeSpan);
+                if(remaining<=budget)return true;
+            }
+            // Test mode requires a matching, usable spare and never removes it.
+            // Leave the departure pending for the native lead-time check; if the
+            // spare disappears on a later tick the normal fallback is available.
+            return p.Main.DepartVehicle((VehicleObject.SizeClass)line.m_nextSizeClass,
+                line.m_nextTrainConfiguration,true)==null;
+        }
+
         public static bool TryTickSpawning(LineData line)
         {
             Plan p=Find(line);
@@ -746,15 +819,17 @@ namespace CIM2.Bus
             long reference=dir==1 ? Interlocked.Read(ref p.Stops[first].m_timeOffset) : 0;
             long current=Interlocked.Read(ref p.Stops[index].m_timeOffset);
             if(reference<0 || current<reference)return false;
-            bool sawPassenger=false;
+            // Only a zero offset depends on whether a passenger stop precedes
+            // this slot. Positive offsets still require every path to be clean.
+            bool zero=current==reference;
             for(int i=first;i<index;i++)
             {
                 LineData.Stop s=p.Stops[i];
                 if(s==null || s.m_stop==null || s.m_pathDirty || s.m_timeOffset<0)return false;
-                if(!(s.m_stop is DepotData) && s.m_stop.CanStopHere())sawPassenger=true;
+                if(zero && !(s.m_stop is DepotData) && s.m_stop.CanStopHere())return false;
             }
             offset=current-reference;
-            return offset>0 || !sawPassenger;
+            return true;
         }
         public static bool HasRoutingSchedule(LineData line)
         {

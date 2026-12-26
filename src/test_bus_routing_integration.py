@@ -1,19 +1,18 @@
 """Exercise the bus topology and board clock through the shared timing templates."""
 import os
+import hashlib
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from arrival_runtime_blob import SOURCE_SHA256
 
 SRC = Path(__file__).resolve().parent
 FRAMEWORK = Path(os.environ.get("WINDIR", "C:/Windows")) / "Microsoft.NET/Framework"
-ARRIVAL = (
-    "Contracts.cs", "ArrivalMargin.cs", "AsyncTransit.cs", "TransitSearch.cs", "TransitTiming.cs",
-    "TransitTimedSearch.cs", "TransitTimetableView.cs", "TransitHeuristic.cs", "TransitTopology.cs",
-)
-STAGE = ("StageContracts.cs", "StageTransitRuntime.cs")
+ARRIVAL = tuple(SOURCE_SHA256)
+STAGE = ("StageContracts.cs", "StageTransitRuntime.cs", "TransitTimingShared.cs", "BusRoutingBridge.cs")
 
 
 class BusRoutingIntegrationTests(unittest.TestCase):
@@ -21,6 +20,8 @@ class BusRoutingIntegrationTests(unittest.TestCase):
         sys.path.insert(0, str(SRC.parent / 'tools'))
         from build_provenance import begin, finish
 
+        for name, digest in SOURCE_SHA256.items():
+            self.assertEqual(hashlib.sha256((SRC / "runtime" / name).read_bytes()).hexdigest(), digest, name)
         archive, provenance = begin(SRC.parent, 'bus-routing-integration')
         artifacts = []
         with tempfile.TemporaryDirectory(prefix="bus-routing-integration-") as work:
@@ -32,8 +33,7 @@ class BusRoutingIntegrationTests(unittest.TestCase):
                     subprocess.run(
                         [str(FRAMEWORK / "v4.0.30319/csc.exe"), "/nologo", "/noconfig", "/nostdlib", *defines,
                          f"/r:{FRAMEWORK / 'v2.0.50727/mscorlib.dll'}", f"/r:{FRAMEWORK / 'v2.0.50727/System.dll'}",
-                         f"/out:{harness}", *(str(SRC / "runtime" / name) for name in
-                                             (*assembly, "TransitTimingShared.cs", "BusRoutingBridge.cs")),
+                         f"/out:{harness}", *(str(SRC / "runtime" / name) for name in assembly),
                          str(SRC / "bus_routing_integration_harness.cs")],
                         check=True,
                     )
@@ -119,9 +119,12 @@ class BusRoutingIntegrationTests(unittest.TestCase):
             module = assembly.MainModule
             with patch.object(arrival, "BLOB", release_blob()):
                 install_transit_guards(module, 2, False, 180, 45)
-            self.assertTrue(simulation.install(module))
             self.assertEqual(arrival.routing_runtime_version(module), "0.2.9")
-            self.assertTrue(ensure_routing_runtime(module, True))
+            # Installing the simulation layer now migrates Arrival before
+            # capturing the methods it will wrap and later restore.
+            with patch.object(arrival, "refresh_routing_runtime", wraps=arrival.refresh_routing_runtime) as refresh:
+                self.assertTrue(simulation.install(module))
+                refresh.assert_called_once_with(module)
             self.assertTrue(simulation.inspect(module))
             self.assertEqual(arrival.routing_runtime_version(module), "current")
             self.assertTrue(verify_arrival_path_filters(module))
@@ -130,6 +133,10 @@ class BusRoutingIntegrationTests(unittest.TestCase):
             for native, wrapper in (("BoardFor", "BoardCached"), ("WindowActive", "Evaluate")):
                 method = next(m for m in owner.Methods if str(m.Name) == native)
                 self.assertTrue(any(str(getattr(i.Operand, "Name", "")) == wrapper for i in method.Body.Instructions))
+            self.assertTrue(simulation.remove(module))
+            self.assertFalse(simulation.inspect(module))
+            self.assertEqual(arrival.routing_runtime_version(module), "current")
+            self.assertTrue(verify_arrival_path_filters(module))
         finally:
             assembly.Dispose()
 

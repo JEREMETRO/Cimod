@@ -100,12 +100,14 @@ public static partial class CIM2ArrivalMargin {
   var origins=new System.Collections.Hashtable();
   foreach(var item in action.m_startSegments)if(SegmentAllowed(action,item.m_segment))origins[item.m_segment]=true;
   if(origins.Count==0)return false;
+  object walkLayout=RoutingOptimizationEnabled() && TimedRequest(action)?StageWalkHandle(state):null;
   var seen=new System.Collections.Hashtable();var queue=new System.Collections.Queue();
   foreach(var item in action.m_endSegments)if(SegmentAllowed(action,item.m_segment) && !seen.ContainsKey(item.m_segment)) {seen.Add(item.m_segment,true);queue.Enqueue(item.m_segment);}
   while(queue.Count>0) {
    var node=(S)queue.Dequeue();if(origins.ContainsKey(node))return true;
-   if(node.m_connectedFrom==null)continue;
-   foreach(var from in node.m_connectedFrom) {
+   var links=walkLayout==null?node.m_connectedFrom:CIM2WalkTiming.PlanningLinks(walkLayout,node,true);
+   if(links==null)continue;
+   foreach(var from in links) {
     if(!SegmentAllowed(action,from) || (from.m_typeMask & action.m_requiredMask)!=action.m_requiredMask || seen.ContainsKey(from))continue;
     seen.Add(from,true);queue.Enqueue(from);
    }
@@ -223,7 +225,7 @@ public static partial class CIM2ArrivalMargin {
    bool continuing=t!=null && previous!=null && previous.m_line==t.m_line && previous.m_stopIndex+1==t.m_stopIndex;
    if(i>0) {
     long distance;
-    if(physical && !continuing){if(CIM2WalkTiming.TryGetDirectedTransferWalk(walkHandle,previous,t,out distance)!=1)return i;}
+    if(physical && !continuing){if(PlanningDirectedDistance(action,walkHandle,previous,t,out distance)!=1)return i;}
     else distance=Connection(path[i-1],path[i])/2;
     long walk=WalkTicks(distance,state); if(walk<0)return i; time+=walk;
    }
@@ -268,12 +270,14 @@ public static partial class CIM2ArrivalMargin {
    bool continuing=previous!=null&&previous.m_line==t.m_line&&previous.m_stopIndex+1==t.m_stopIndex;
    if(previous!=null&&!continuing) {
     // Missing graph linkage cannot be estimated as a zero-duration walk.
-    bool linked=false;if(node.m_connectedFrom!=null)foreach(S from in node.m_connectedFrom)if(from==previous){linked=true;break;}
-    if(!linked)return false;
     long distance;
     if(RoutingOptimizationEnabled()){
-     if(CIM2WalkTiming.TryGetDirectedTransferWalk(CIM2WalkTiming.GameWalkHandle(state),previous as TransportPathSegment,t,out distance)!=1)return false;
-    }else distance=Connection(previous,node)/2;
+     if(StageTransferDistance(StageWalkHandle(state),state,previous,t,out distance)!=1)return false;
+    }else{
+     bool linked=false;if(node.m_connectedFrom!=null)foreach(S from in node.m_connectedFrom)if(from==previous){linked=true;break;}
+     if(!linked)return false;
+     distance=Connection(previous,node)/2;
+    }
     long walk=WalkTicks(distance,state);if(walk<0||time>DateTime.MaxValue.Ticks-walk)return false;time+=walk;
     long board=NextBoard(t.m_line,t.m_stopIndex,time,gap,buffer);if(board<0)return false;time=board;
    }

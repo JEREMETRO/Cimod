@@ -14,6 +14,7 @@ import uuid
 
 from assembly_editor import AssemblyEditor
 import file_storage
+from application.routing_backend import installed_editor, requested_editor, project
 from model_settings import (ACTIVITY_PROBABILITY_DEFAULTS, CHAIN_DAY_TYPES,
                             CHAIN_TEMPLATES, EXPECTED_ASSEMBLY_SHA256, GROUPS, PLAN_DEFAULTS)
 from application.settings_schema import (EditorSnapshot, FIELDS, FileIdentity, SaveScope, ValidatedChanges,
@@ -159,15 +160,10 @@ class EditorService:
         path = Path(path).resolve()
         try:
             identity = _identity(path)
-            editor = AssemblyEditor(path)
+            owner = installed_editor(path)
+            editor = (owner or AssemblyEditor)(path)
             try:
-                from application.simulation_context import prepare_inspection
-                if recover_timetable:
-                    from bus_timetable_editor import prepare_inspection as prepare_bus
-                    bus_timetable_enabled = prepare_bus(editor, recovery=True)
-                else:
-                    bus_timetable_enabled = editor.prepare_bus_timetable_inspection()
-                simulation_enabled = prepare_inspection(editor)
+                simulation_enabled, bus_timetable_enabled, percent = project(editor, recover_timetable)
                 from managed_inspection import runtime_inspection
                 with runtime_inspection(editor):
                     weights = editor.citizen_values()
@@ -189,7 +185,9 @@ class EditorService:
                                    'transit.service_gap_minutes': schedule['transit_service_gap_minutes'],
                                    'transit.first_buffer_minutes': schedule['transit_first_departure_buffer_minutes'],
                                    'transit.search_strength': schedule['transit_search_strength'],
-                                   'transit.candidate_percent': schedule['transit_candidate_percent'],
+                                   'transit.candidate_percent': (schedule['transit_candidate_percent']
+                                                                 if percent is None else percent),
+                                   'transit.actual_walk': bool(owner and owner.walking and fixes['stage_transit']),
                                    'daily.enabled': schedule['enabled'], 'daily.chain_mode': schedule['chain_mode'],
                                    'fixes.ui_mesh_capacity': fixes['ui_mesh_capacity'],
                                    'fixes.stage_transit': fixes['stage_transit'],
@@ -197,6 +195,7 @@ class EditorService:
                                    'fixes.bus_timetable': bus_timetable_enabled,
                                    'fixes.bus_timetable_requires_upgrade': editor._bus_timetable_requires_upgrade,
                                    'fixes.object_display': editor.object_display_settings(),
+                                   'fixes.pov_camera': editor.pov_camera_settings(),
                                    'fixes.map_recovery': editor.map_recovery_settings()})
                     values.update({f'daily.{key}': schedule[key] for key in PLAN_DEFAULTS})
                     values['simulation.enabled'] = simulation_enabled
@@ -300,10 +299,10 @@ class EditorService:
         self._check_identity(snapshot.identity)
         repair_keys = {SaveScope.MAP_FIX: 'fixes.map_recovery',
                        SaveScope.UI_FIX: 'fixes.ui_mesh_capacity',
-                       SaveScope.STAGE_FIX: 'fixes.stage_transit',
                        SaveScope.BUS_TIMETABLE_FIX: 'fixes.bus_timetable',
                        SaveScope.MULTIPLAYER_FIX: 'fixes.multiplayer_sync'}
-        allowed = ({repair_keys[scope]} if scope in repair_keys else
+        allowed = ({'fixes.stage_transit', 'transit.actual_walk'} if scope == SaveScope.STAGE_FIX else
+                   {repair_keys[scope]} if scope in repair_keys else
                    frozenset(k for k in changes.dirty_keys if k.startswith('simulation.'))
                    if scope == SaveScope.SIMULATION_FIX else changes.dirty_keys)
         dirty = changes.dirty_keys & allowed
@@ -336,12 +335,21 @@ class EditorService:
             backup = self._backup(snapshot.identity)
             with _staging_directory(snapshot.identity.path, '.cim2mod.transaction.') as folder:
                 work = folder / snapshot.identity.path.name
-                shutil.copy2(snapshot.identity.path, work)
-                if _sidecar(snapshot.identity.path).exists():
-                    shutil.copy2(_sidecar(snapshot.identity.path), _sidecar(work))
-                apply_values = values if scope == SaveScope.ALL_CHANGES else dict(values, **{'autosave.requires_upgrade': False})
-                self._apply(work, apply_values, dirty, changes.include_daily_plan)
-                staged = self.inspect(work)
+                source = snapshot.identity.path
+                owner = installed_editor(source)
+                changing = dirty & {'fixes.stage_transit', 'transit.actual_walk'}
+                if owner and changing and owner is not requested_editor(values):
+                    pristine = self._pristine(source, backup)
+                    staged = self._rebuild(work, pristine, values)
+                else:
+                    shutil.copy2(source, work)
+                    if _sidecar(source).exists():
+                        shutil.copy2(_sidecar(source), _sidecar(work))
+                    apply_values = values if scope == SaveScope.ALL_CHANGES else dict(values, **{'autosave.requires_upgrade': False})
+                    self._apply(work, apply_values, dirty, changes.include_daily_plan)
+                    staged = self.inspect(work)
+                if staged.values.get('fixes.pov_camera') != values.get('fixes.pov_camera'):
+                    raise RuntimeError('修复安装校验失败。')
                 for key in dirty:
                     actual = native_plan.expected_enabled if key == 'simulation.x64_enabled' else staged.values.get(key)
                     if actual != values[key]:
@@ -377,21 +385,32 @@ class EditorService:
             raise self._error('commit_failed' if state != 'unchanged' else 'save_failed', exc, state, backup) from exc
 
     def _apply(self, work: Path, values: dict, dirty: frozenset[str], include_daily: bool) -> None:
-        from application.simulation_context import prepare_work, patch_managed
+        owner = installed_editor(work) or requested_editor(values)
         bus_key = 'fixes.bus_timetable'
-        if dirty == {bus_key}:
-            self._patch_bus_timetable(work, values[bus_key])
-            return
-        prior_bus = self._patch_bus_timetable(work, False)
+        if owner.walking:
+            from application.simulation_context import prepare_work, patch_managed
+            if dirty == {bus_key}:
+                self._patch_bus_timetable(work, values[bus_key])
+                return
+            prior_simulation = prepare_work(work)
+            prior_bus = self._patch_bus_timetable(work, False)
+        else:
+            from classic293.simulation_context import prepare_work, patch_managed
+            from classic293.classic_bus import stage
+            prior_bus = b'CIM2.Bus\0' in work.read_bytes()
+            stage(work, prior_bus)
+            if dirty == {bus_key}:
+                stage(work, values[bus_key], values['transit.candidate_percent'])
+                return
+            prior_simulation = prepare_work(work)
         bus_enabled = values[bus_key] if bus_key in dirty else prior_bus
-        prior_simulation = prepare_work(work)
         simulation_enabled = values.get('simulation.enabled', prior_simulation)
         original_meta = json.loads(_sidecar(work).read_text(encoding='utf-8')) if _sidecar(work).exists() else {}
         parameter_dirty = any(key.startswith(('weights.', 'transit.', 'daily.', 'chains.')) for key in dirty)
         schedule_written = False
         stage_upgrade = parameter_dirty and values.get('fixes.stage_transit') is True
         if dirty & {'fixes.ui_mesh_capacity', 'fixes.stage_transit', 'fixes.multiplayer_sync'} or stage_upgrade:
-            editor = AssemblyEditor(work)
+            editor = owner(work)
             try:
                 editor.patch_game_fixes(
                     values['fixes.ui_mesh_capacity'] if 'fixes.ui_mesh_capacity' in dirty else None,
@@ -401,7 +420,7 @@ class EditorService:
                 editor.close()
             original_meta = json.loads(_sidecar(work).read_text(encoding='utf-8')) if _sidecar(work).exists() else {}
         if parameter_dirty:
-            editor = AssemblyEditor(work)
+            editor = owner(work)
             try:
                 if any(key.startswith('weights.') for key in dirty):
                     editor.patch_citizen_weights({field: [values[f'weights.{field}.{group}'] for group in GROUPS]
@@ -438,14 +457,14 @@ class EditorService:
             meta = _merge(original_meta, updates)
             _sidecar(work).write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding='utf-8')
         if 'fixes.map_recovery' in dirty:
-            editor = AssemblyEditor(work)
+            editor = owner(work)
             try:
                 editor.patch_map_recovery(values['fixes.map_recovery'])
             finally:
                 editor.close()
 
         if 'fixes.object_display' in dirty:
-            editor = AssemblyEditor(work)
+            editor = owner(work)
             try:
                 editor.patch_object_display(values['fixes.object_display'])
             finally:
@@ -456,7 +475,7 @@ class EditorService:
         if dirty & {'autosave.auto_city', 'autosave.city_name'}:
             autosave_dirty['city_name'] = '' if values.get('autosave.auto_city') else values['autosave.city_name']
         if autosave_dirty or values.get('autosave.requires_upgrade') is True:
-            editor = AssemblyEditor(work)
+            editor = owner(work)
             try:
                 try:
                     editor.patch_autosave(**autosave_dirty)
@@ -466,7 +485,7 @@ class EditorService:
                 editor.close()
 
         if 'hidpi.enabled' in dirty:
-            editor = AssemblyEditor(work)
+            editor = owner(work)
             try:
                 try:
                     editor.apply_hidpi_settings({'enabled': values['hidpi.enabled']})
@@ -475,10 +494,25 @@ class EditorService:
             finally:
                 editor.close()
 
+        if 'fixes.pov_camera' in dirty:
+            editor = owner(work)
+            try:
+                editor.patch_pov_camera(values['fixes.pov_camera'])
+            finally:
+                editor.close()
+
+        if not owner.walking:
+            patch_managed(work, simulation_enabled)
+            stage(work, bus_enabled, values['transit.candidate_percent'])
+            return
+
+        # The timetable sits inside the walk fences. Install inside-out.
         if simulation_enabled:
-            patch_managed(work, True)
+            from application.simulation_context import ensure_arrival
+            ensure_arrival(work)
         if bus_enabled:
             self._patch_bus_timetable(work, True)
+        patch_managed(work, simulation_enabled)
 
     @staticmethod
     def _patch_bus_timetable(work: Path, enabled: bool) -> bool:
@@ -635,6 +669,37 @@ class EditorService:
         except Exception as exc:
             raise self._error('restore_failed', exc, getattr(exc, 'file_state', 'unchanged'), backup) from exc
 
+    def _pristine(self, path: Path, backup: BackupRef | None) -> Path:
+        pristine = self.backup_root / f'{path.name}.{EXPECTED_ASSEMBLY_SHA256[:16]}.bak'
+        if backup is not None and backup.dll_sha256 == EXPECTED_ASSEMBLY_SHA256:
+            pristine = backup.backup_path
+        if not pristine.is_file() or file_storage.sha256(pristine) != EXPECTED_ASSEMBLY_SHA256:
+            raise ValueError('找不到可用于重建的原版 DLL 备份，已保留当前文件和配置。')
+
+        return pristine
+
+    def _rebuild(self, work, pristine, previous, daily_default=False):
+        shutil.copy2(pristine, work)
+        clean = self.inspect(work)
+        raw = {key: format_value(key, previous[key]) for key in FIELDS if key in previous
+               and key != 'simulation.x64_enabled' and previous[key] is not None}
+        changes = validate_draft(clean, raw, True, SaveScope.ALL_CHANGES)
+        if not isinstance(changes, ValidatedChanges):
+            raise ValueError('上次保存的设置无法恢复：' + changes[0].message)
+        wanted = {key: previous[key] for key in RECOVERY_SETTINGS if previous.get(key) is not None
+                  and key != 'simulation.x64_enabled'}
+        daily_enabled = wanted.get('daily.enabled', daily_default)
+        dirty = set(changes.dirty_keys)
+        if daily_enabled:
+            dirty.add('daily.enabled')
+        self._apply(work, changes.values, frozenset(dirty), daily_enabled)
+        staged = self.inspect(work)
+        for key, value in wanted.items():
+            if value != staged.values.get(key):
+                label = FIELDS[key].label if key in FIELDS else '日常活动计划'
+                raise ValueError('修复暂存文件的设置未通过验证：' + label)
+        return staged
+
     def repair(self, path: Path) -> SaveResult:
         path = Path(path).resolve()
         try:
@@ -648,33 +713,13 @@ class EditorService:
             previous = meta.get('editor_settings')
             if not isinstance(previous, dict):
                 previous = self._inspect(path, recover_timetable=True).values
-            pristine = self.backup_root / f'{path.name}.{EXPECTED_ASSEMBLY_SHA256[:16]}.bak'
-            backup = self.find_backup(identity)
-            if backup is not None and backup.dll_sha256 == EXPECTED_ASSEMBLY_SHA256:
-                pristine = backup.backup_path
-            if not pristine.is_file() or file_storage.sha256(pristine) != EXPECTED_ASSEMBLY_SHA256:
-                raise ValueError('找不到可用于重建的原版 DLL 备份，已保留当前文件和配置。')
+            if 'transit.actual_walk' not in previous and previous.get('fixes.stage_transit'):
+                owner = installed_editor(path)
+                previous = dict(previous, **{'transit.actual_walk': bool(owner and owner.walking)})
+            pristine = self._pristine(path, self.find_backup(identity))
             with _staging_directory(path, '.cim2mod.repair.') as folder:
                 work = folder / path.name
-                shutil.copy2(pristine, work)
-                clean = self.inspect(work)
-                raw = {key: format_value(key, previous[key]) for key in FIELDS if key in previous
-                       and key != 'simulation.x64_enabled' and previous[key] is not None}
-                changes = validate_draft(clean, raw, True, SaveScope.ALL_CHANGES)
-                if not isinstance(changes, ValidatedChanges):
-                    raise ValueError('上次保存的设置无法恢复：' + changes[0].message)
-                wanted = {key: previous[key] for key in RECOVERY_SETTINGS if previous.get(key) is not None
-                          and key != 'simulation.x64_enabled'}
-                daily_enabled = wanted.get('daily.enabled', bool(meta.get('plan_schedule', {}).get('enabled')))
-                dirty = set(changes.dirty_keys)
-                if daily_enabled:
-                    dirty.add('daily.enabled')
-                self._apply(work, changes.values, frozenset(dirty), daily_enabled)
-                staged = self.inspect(work)
-                for key, value in wanted.items():
-                    if value != staged.values.get(key):
-                        label = FIELDS[key].label if key in FIELDS else '日常活动计划'
-                        raise ValueError('修复暂存文件的设置未通过验证：' + label)
+                staged = self._rebuild(work, pristine, previous, bool(meta.get('plan_schedule', {}).get('enabled')))
                 _remember_editor_settings(work, dict(staged.values, **{
                     'simulation.x64_enabled': self._runtime_manager(path).inspect()}))
                 self._check_identity(identity)

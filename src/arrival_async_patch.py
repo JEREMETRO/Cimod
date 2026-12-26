@@ -24,8 +24,159 @@ def remove_hooks(module):
                 removed=items[p:q];anchor=items[q] if q<len(items) else None
                 for i in items:
                     if i.Operand in removed:i.Operand=anchor
+                for handler in m.Body.ExceptionHandlers:
+                    for name in ('TryStart','TryEnd','HandlerStart','HandlerEnd','FilterStart'):
+                        if getattr(handler,name) in removed:
+                            setattr(handler,name,anchor)
                 for i in removed:m.Body.GetILProcessor().Remove(i)
                 items=list(m.Body.Instructions)
+
+def install_save_pause(types,methods):
+    """Install reversible save hooks without changing the native save format."""
+    if 'BeginTransitSave' not in methods:
+        return  # Frozen Arrival templates used by the upgrade builder.
+    from Mono.Cecil.Cil import Instruction as I, OpCodes as O
+
+    def marked(method,anchor,instructions):
+        il=method.Body.GetILProcessor()
+        for instruction in [I.Create(O.Ldstr,'CIM2_ASYNC_BEGIN'),I.Create(O.Pop)]+instructions+[I.Create(O.Ldstr,'CIM2_ASYNC_END'),I.Create(O.Pop)]:
+            il.InsertBefore(anchor,instruction)
+
+    def calls(method,signature):
+        return [i for i in method.Body.Instructions if str(getattr(i.Operand,'FullName',''))==signature]
+
+    def installed(method,helper,count):
+        found=calls(method,str(methods[helper].FullName))
+        if found and len(found)!=count:raise RuntimeError('Incomplete transit save hook: '+helper)
+        return bool(found)
+
+    for save in types['GameState'].Methods:
+        if str(save.Name) not in ('SaveToStream','CIM2_BusOriginal_SaveToStream'):
+            continue
+        has_begin=installed(save,'BeginTransitSave',1)
+        has_end=installed(save,'EndTransitSave',1)
+        if has_begin!=has_end:raise RuntimeError('Unbalanced transit save hooks')
+        if has_begin:continue
+        wait=calls(save,'System.Void PathManager::WaitUntilReady()')
+        exit=calls(save,'System.Void GameState::ExitSimulationData()')
+        if len(wait)!=1 or len(exit)!=1 or exit[0].Next is None or exit[0].Next.OpCode!=O.Endfinally:
+            raise RuntimeError('Unexpected native save synchronization boundary')
+        # Both calls remain native. The scope is inside its original finally
+        # and preserves Bus's BeginSave/EndSave and compatibility projection.
+        marked(save,wait[0],[I.Create(O.Ldarg_0),I.Create(O.Call,methods['BeginTransitSave'])])
+        marked(save,exit[0],[I.Create(O.Ldarg_0),I.Create(O.Call,methods['EndTransitSave'])])
+
+    manager=types['PathManager']
+    wait=next(m for m in manager.Methods if str(m.Name)=='WaitUntilReady')
+    if not installed(wait,'SavingPathManager',1):
+        original=next(m for m in manager.Methods if str(m.Name)=='CIM2_NativeWaitUntilReady')
+        first=wait.Body.Instructions[0]
+        marked(wait,first,[I.Create(O.Ldarg_0),I.Create(O.Call,methods['SavingPathManager']),
+                           I.Create(O.Brfalse,first),I.Create(O.Ldarg_0),I.Create(O.Call,original),I.Create(O.Ret)])
+
+    # Older installed Arrival templates put the final invalidation on the
+    # protected side of the original exception boundary. Repair the marked
+    # block when upgrading the runtime in place as well as on a fresh install.
+    owners={'LineData':{'SetTimeTables':'Changed','SetActive':'ChangedGraph',
+                        'StopsUpdated':'ChangedGraph','PreReplaceStop':'ChangedGraph'},
+            'TransportManager':{'set_serializableData':'ChangedGraph'}}
+    for owner, names in owners.items():
+        for method in types[owner].Methods:
+            helper=names.get(str(method.Name))
+            if helper is None or not method.HasBody:continue
+            for handler in method.Body.ExceptionHandlers:
+                for name in ('TryEnd','HandlerEnd'):
+                    ret=getattr(handler,name)
+                    if ret is None or ret.OpCode!=O.Ret:continue
+                    preceding=[];cursor=ret.Previous
+                    while cursor is not None and len(preceding)<5:
+                        preceding.append(cursor);cursor=cursor.Previous
+                    if len(preceding)!=5:continue
+                    trailing,finish,call,pop,entry=preceding
+                    if (trailing.OpCode==O.Pop and finish.OpCode==O.Ldstr and str(finish.Operand)=='CIM2_ASYNC_END'
+                        and call.OpCode==O.Call and str(getattr(call.Operand,'FullName',''))==str(methods[helper].FullName)
+                        and pop.OpCode==O.Pop and entry.OpCode==O.Ldstr and str(entry.Operand)=='CIM2_ASYNC_BEGIN'):
+                        setattr(handler,name,entry)
+
+    serialize=next(m for m in types['CitizenData'].Methods if str(m.Name)=='Serialize')
+    if not installed(serialize,'TransitSaveProjection',3):
+        fields={'m_timer': O.Ldc_I4_6,'m_transportPath': O.Ldnull,'m_pathFindAction': O.Ldnull}
+        for name,projected in fields.items():
+            matches=[i for i in serialize.Body.Instructions if i.OpCode==O.Ldfld
+                     and str(i.Operand.Name)==name and str(i.Operand.DeclaringType.FullName)=='CitizenData']
+            if len(matches)!=1:
+                raise RuntimeError('Unexpected serialized citizen field: '+name)
+            field=matches[0];native=field.Previous;writer=field.Next
+            expected='System.Void DataSerializer::WriteInt32(System.Int32)' if name=='m_timer' else 'System.Void DataSerializer::WriteObject(IDataContainer)'
+            if native.OpCode!=O.Ldarg_0 or str(getattr(writer.Operand,'FullName',''))!=expected:
+                raise RuntimeError('Unexpected native citizen serialization layout')
+            ops=[I.Create(O.Ldarg_0),I.Create(O.Call,methods['TransitSaveProjection'])]
+            if name!='m_pathFindAction':
+                ops.extend([I.Create(O.Ldc_I4_1),I.Create(O.Ceq)])
+            ops.extend([I.Create(O.Brfalse,native),I.Create(projected),I.Create(O.Br,writer)])
+            marked(serialize,native,ops)
+
+
+def install_candidate_cleanup(types,methods):
+    from Mono.Cecil.Cil import Instruction as I, OpCodes as O
+    cleanup=methods.get('EndCandidateCapture')
+    if cleanup is None:
+        return
+    idle=next(m for m in types['CitizenData'].Methods if str(m.Name)=='TickIdle')
+    items=list(idle.Body.Instructions)
+    existing=[i for i in items if str(getattr(i.Operand,'FullName',''))==str(cleanup.FullName)]
+    if existing:
+        if (len(existing)!=1 or existing[0].Previous.OpCode!=O.Ldarg_0 or
+                str(existing[0].Next.Operand)!='CIM2_ASYNC_END' or existing[0].Next.Next.Next.OpCode!=O.Ret):
+            raise RuntimeError('Passenger candidate cleanup conflicts with the native return')
+        existing[0].Operand=cleanup
+        return
+    constructor=next(i for i in items if i.OpCode==O.Newobj and
+                     str(i.Operand.DeclaringType.FullName)=='PathManager/PathFindAction')
+    stages=[list(i.Operand) for i in items if i.OpCode==O.Switch and len(i.Operand)==6]
+    if len(stages)!=1:
+        raise RuntimeError('Cannot identify the native passenger candidate stages')
+    candidate,waiting=stages[0][5],stages[0][4]
+    if not items.index(candidate)<items.index(constructor)<items.index(waiting):
+        raise RuntimeError('Unexpected native passenger candidate stage ordering')
+    between=items[items.index(candidate):items.index(waiting)]
+    stops=[i for i in between if str(getattr(i.Operand,'FullName',''))==
+           'LineData/Stop TransportManager::GetStops(FixedVector3D,System.Int32,System.Int32&)']
+    returns=[i for i in between if i.OpCode==O.Ret]
+    if len(stops)!=2 or len(returns)!=1 or returns[0].Previous.OpCode!=O.Ldc_I4_0:
+        raise RuntimeError('Cannot identify both native passenger candidate queries and their return')
+    processor=idle.Body.GetILProcessor()
+    for operation in (I.Create(O.Ldstr,'CIM2_ASYNC_BEGIN'),I.Create(O.Pop),I.Create(O.Ldarg_0),
+                      I.Create(O.Call,cleanup),I.Create(O.Ldstr,'CIM2_ASYNC_END'),I.Create(O.Pop)):
+        processor.InsertBefore(returns[0],operation)
+
+
+def install_delivered_boarding_guard(types,methods):
+    from Mono.Cecil.Cil import Instruction as I, OpCodes as O
+    guard=methods.get('MayAdvanceDeliveredTransit')
+    if guard is None:
+        return
+    citizen=types['CitizenData']
+    native=[m for m in citizen.Methods if str(m.Name)=='TickWalkTransport']
+    if (len(native)!=1 or not native[0].HasBody or str(native[0].ReturnType.FullName)!='System.Boolean' or
+            [str(p.ParameterType.FullName) for p in native[0].Parameters]!=['System.UInt32','System.UInt64&']):
+        raise RuntimeError('Unexpected native pedestrian boarding boundary')
+    method=native[0]
+    instructions=list(method.Body.Instructions)
+    matches=[i for i in instructions if str(getattr(i.Operand,'FullName',''))==str(guard.FullName)]
+    if matches:
+        if (len(matches)!=1 or matches[0].Previous.OpCode!=O.Ldarg_0 or matches[0].Next.OpCode!=O.Brtrue or
+                matches[0].Next.Next.OpCode!=O.Ldc_I4_0 or matches[0].Next.Next.Next.OpCode!=O.Ret):
+            raise RuntimeError('Unexpected delivered boarding guard')
+        matches[0].Operand=guard
+        return
+    first=instructions[0]
+    processor=method.Body.GetILProcessor()
+    for operation in (I.Create(O.Ldstr,'CIM2_ASYNC_BEGIN'),I.Create(O.Pop),I.Create(O.Ldarg_0),
+                      I.Create(O.Call,guard),I.Create(O.Brtrue,first),I.Create(O.Ldc_I4_0),I.Create(O.Ret),
+                      I.Create(O.Ldstr,'CIM2_ASYNC_END'),I.Create(O.Pop)):
+        processor.InsertBefore(first,operation)
+
 
 def install_hooks(module,types,methods,path,execute,core,enabled,gap,buffer,destination_location):
     from Mono.Cecil import MethodDefinition, MethodAttributes
@@ -57,6 +208,8 @@ def install_hooks(module,types,methods,path,execute,core,enabled,gap,buffer,dest
     # and would make random choice depend on worker scheduling.
     constructor=next(i for i in idle.Body.Instructions if str(i.OpCode)=='newobj' and str(i.Operand.DeclaringType.FullName)=='PathManager/PathFindAction')
     block(idle,constructor.Next,[I.Create(O.Ldarg_0),I.Create(O.Call,methods['MixPassengerSeed'])])
+    install_candidate_cleanup(types,methods)
+    install_delivered_boarding_guard(types,methods)
     first=idle.Body.Instructions[0]
     block(idle,first,[I.Create(O.Ldarg_0),I.Create(O.Call,methods['Poll']),I.Create(O.Brtrue,first),I.Create(O.Ldc_I4_0),I.Create(O.Ret)])
     # Bind the owner after the native enqueue; other request types have no job.
@@ -85,6 +238,7 @@ def install_hooks(module,types,methods,path,execute,core,enabled,gap,buffer,dest
         for i in (I.Create(O.Call,methods['BeginDrain']),start,I.Create(O.Call,saved),I.Create(O.Leave,end),handler,I.Create(O.Endfinally),end):outer.Body.Instructions.Add(i)
         eh=ExceptionHandler(ExceptionHandlerType.Finally);eh.TryStart=start;eh.TryEnd=handler;eh.HandlerStart=handler;eh.HandlerEnd=end
         outer.Body.ExceptionHandlers.Add(eh)
+    install_save_pause(types,methods)
     line=types['LineData']
     for m in line.Methods:
         if not m.HasBody:continue
@@ -98,6 +252,9 @@ def install_hooks(module,types,methods,path,execute,core,enabled,gap,buffer,dest
                 entry=next(i for i in m.Body.Instructions if i not in before)
                 for i in before:
                     if i.Operand==ret:i.Operand=entry
+                for handler in m.Body.ExceptionHandlers:
+                    if handler.TryEnd==ret:handler.TryEnd=entry
+                    if handler.HandlerEnd==ret:handler.HandlerEnd=entry
         for i in m.Body.Instructions:
             setters={'m_timeOffset':'SetOffset','m_pathDirty':'SetDirty','m_estimatedDuration':'SetDuration','m_departureOffset':'SetDepartureOffset'}
             if str(i.OpCode)=='stfld' and str(getattr(i.Operand,'Name','')) in setters:
@@ -126,3 +283,6 @@ def install_hooks(module,types,methods,path,execute,core,enabled,gap,buffer,dest
         entry=next(i for i in setter.Body.Instructions if i not in before)
         for i in before:
             if i.Operand==ret:i.Operand=entry
+        for handler in setter.Body.ExceptionHandlers:
+            if handler.TryEnd==ret:handler.TryEnd=entry
+            if handler.HandlerEnd==ret:handler.HandlerEnd=entry

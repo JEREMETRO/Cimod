@@ -114,46 +114,87 @@ class AccessWalkPatchTests(unittest.TestCase):
         self.assertTrue(any(m.Name == 'InspectTimedChoicesV4' for m in owner.Methods))
         self.assertFalse(refresh_walk_timing(self.module))
 
-    def test_access_v4_visit_upgrade_keeps_routing_settings(self):
+    def _install_released_access_v4(self):
         from unittest.mock import patch
         import arrival_patch
         import walk_timing_blob
         import walk_timing_legacy_access_128 as legacy
         import arrival_legacy_access_v4
-        from transit_install import install_transit_guards, ensure_routing_runtime
-        from transit_budget import configure_candidate_percent, candidate_percent
+        from transit_install import install_transit_guards
+        from transit_budget import configure_candidate_percent,configure_search_strength
         with patch.object(walk_timing_blob, 'BLOB', legacy.BLOB), patch.object(walk_timing_blob, 'HELPER_SHA256', legacy.HELPER_SHA256), patch.object(arrival_patch, 'BLOB', arrival_legacy_access_v4.BLOB):
             install_transit_guards(self.module, 4, True, 213, 32)
         configure_candidate_percent(self.module, 37)
+        configure_search_strength(self.module, 389)
         self.assertEqual(arrival_patch.routing_runtime_version(self.module), 'access-v4')
+
+    def test_access_v4_visit_upgrade_keeps_routing_settings(self):
+        import arrival_patch
+        from arrival_legacy_access_v4 import UPGRADE_MEMBERS as released_members
+        from arrival_runtime_blob import UPGRADE_MEMBERS as current_members
+        from transit_install import ensure_routing_runtime,installed_transit_settings
+        from transit_budget import candidate_percent
+        self._install_released_access_v4()
+        settings=installed_transit_settings(self.module)
         old_arrival = arrival_patch._routing_members(self.module)
         self.assertTrue(ensure_routing_runtime(self.module, True))
         self.assertEqual(arrival_patch.routing_runtime_version(self.module), 'current')
         new_arrival = arrival_patch._routing_members(self.module)
-        allowed = ('::TryBatch(', '::Enroll(', '::Poll(', '::IsCancelled(', '/TransitJob::.ctor(',
-                   '::Complete(', '::Cancel(', '::BeginDrain(', '::WakeWalkRequests(',
-                   '::ReturnTimedWork(', '::StepTimedSearch(', '::RelaxTimedLeg(',
-                   # The current interface reads the direction-specific timetable
-                   # from these existing search and boarding paths.
-                   '::Allowed(', '::ExpandedNextBoard(', '::FailureCore(', '::MeasureTimedPath(',
-                   '::NextBoard(', '::Ready(', '::SearchCorrected(', '::SeedTimedPath(',
-                   '::SegmentAllowed(', '::StageRemaining(', '::StartTimedSearchWithWalk(',
-                   '::TimedBoard(', '::TimedLine(', '::TimingArrival(', '::TimingBoard(',
-                   '::TimingReady(', '::WindowActive(')
-        self.assertEqual({key for key in old_arrival if old_arrival[key] != new_arrival[key]},
-                         {key for key in old_arrival if any(name in key for name in allowed)})
+        # Compare full hashes from the two frozen templates for every changed
+        # pre-existing member. The separate version checks cover new members.
+        expected={}
+        for key,(base,target) in current_members.items():
+            released=released_members.get(key,(base,base))[1]
+            if key in old_arrival and released!=target:
+                expected[key]=(released,target)
+        changed={key:(digest,new_arrival.get(key)) for key,digest in old_arrival.items()
+                 if digest!=new_arrival.get(key)}
+        self.assertEqual(changed,expected)
+        self.assertEqual(installed_transit_settings(self.module),settings)
         self.assertEqual(candidate_percent(self.module), 37)
         self.assertFalse(ensure_routing_runtime(self.module, True))
+
+    def test_simulation_switch_refreshes_verified_access_v4(self):
+        from arrival_patch import routing_runtime_version
+        from simulation_optimization import install,inspect,remove
+        from transit_budget import candidate_percent
+        from transit_install import installed_transit_settings
+        self._install_released_access_v4()
+        settings=installed_transit_settings(self.module)
+        self.assertTrue(install(self.module))
+        self.assertTrue(inspect(self.module))
+        self.assertEqual(routing_runtime_version(self.module),'current')
+        self.assertFalse(install(self.module))
+        self.assertTrue(remove(self.module))
+        self.assertFalse(inspect(self.module))
+        self.assertEqual(routing_runtime_version(self.module),'current')
+        self.assertEqual(installed_transit_settings(self.module),settings)
+        self.assertEqual(candidate_percent(self.module),37)
+
+    def test_simulation_switch_rejects_modified_access_v4(self):
+        from simulation_optimization import install
+        self._install_released_access_v4()
+        owner=self.module.GetType('CIM2ArrivalMargin')
+        method=next(m for m in owner.Methods if m.Name=='TimedSlice')
+        method.Body.InitLocals=not method.Body.InitLocals
+        with self.assertRaisesRegex(RuntimeError,'未知的 Arrival'):
+            install(self.module)
+        self.assertIsNone(self.module.GetType('CIM2SimulationParallel'))
 
     def test_access_v4_cohort_upgrade_installs_readonly_segment_index(self):
         from unittest.mock import patch
         import arrival_patch
+        from test_arrival_036_fixture import arrival_blob
         import walk_timing_blob
         import walk_timing_legacy_access_cohort as legacy
         from Mono.Cecil.Cil import OpCodes
         from transit_install import install_transit_guards, ensure_routing_runtime
         from walk_timing_patch import movement_contract, validate_walk_timing
-        with patch.object(walk_timing_blob, 'BLOB', legacy.BLOB), patch.object(walk_timing_blob, 'HELPER_SHA256', legacy.HELPER_SHA256):
+        # The old walker predates PlanningLinks. Pair it with its compatible
+        # pre-upgrade search, then exercise the real joint migration.
+        with patch.object(arrival_patch, 'BLOB', arrival_blob()), \
+                patch.object(walk_timing_blob, 'BLOB', legacy.BLOB), \
+                patch.object(walk_timing_blob, 'HELPER_SHA256', legacy.HELPER_SHA256):
             install_transit_guards(self.module, 4, True, 213, 32)
         character = self.module.GetType('CharacterData')
         for method in list(character.Methods):
@@ -161,9 +202,12 @@ class AccessWalkPatchTests(unittest.TestCase):
                 character.Methods.Remove(method)
         segment = next(f for f in character.Fields if f.Name == 'm_segmentIndex')
         initial_attributes = segment.Attributes
-        self.assertEqual(arrival_patch.routing_runtime_version(self.module), 'access-v4-cohort')
+        from walk_timing_patch import walk_contract
+        self.assertEqual(walk_contract(self.module.GetType('CIM2WalkTiming')), legacy.HELPER_SHA256)
+        self.assertEqual(arrival_patch.routing_runtime_version(self.module), '0.3.6')
         self.assertTrue(ensure_routing_runtime(self.module, True))
         self.assertEqual(arrival_patch.routing_runtime_version(self.module), 'current')
+        self.assertEqual(walk_contract(self.module.GetType('CIM2WalkTiming')), walk_timing_blob.HELPER_SHA256)
         self.assertIsNone(self.module.GetType('CIM2WalkTiming/GeometryWork'))
         getter, = [m for m in character.Methods if m.Name == 'CIM2_GetWalkSegmentIndex']
         self.assertEqual([str(ins.OpCode) for ins in getter.Body.Instructions], ['ldarg.0', 'ldfld', 'ret'])

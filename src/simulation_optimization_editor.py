@@ -22,7 +22,7 @@ def read_simulation_optimization(editor):
     from simulation_optimization import inspect
     return _read_raw(editor,inspect)
 
-def patch_simulation_optimization(editor,enabled,resource_root,expected_hash,file_hash,commit_pair):
+def patch_simulation_optimization(editor,enabled,resource_root,expected_hash,file_hash,commit_pair,*,editing=False):
     """Persist the requested switch and return its fully validated prior state."""
     if type(enabled) is not bool:raise ValueError('simulation optimization must be a boolean')
     import clr
@@ -38,8 +38,19 @@ def patch_simulation_optimization(editor,enabled,resource_root,expected_hash,fil
         assembly=AssemblyDefinition.ReadAssembly(stream);module=assembly.MainModule
         # Install/remove each validate their own input and resulting in-memory
         # state. Rechecking that same state here would repeat the entire proof.
-        prior=_proof(module) is not None
-        changed=(install if enabled else remove)(module)
+        proof=_proof(module)
+        prior=proof is not None and not proof.get('walk_only',False)
+        if enabled:
+            changed=install(module)
+        elif editing:
+            changed=remove(module)
+        else:
+            from simulation_optimization import install_walk_preparation
+            from arrival_patch import routing_optimization_state
+            changed=install_walk_preparation(module) if routing_optimization_state(module) else remove(module)
+        if changed and not enabled:
+            from simulation_path_liveness import migrate_shared_guard
+            migrate_shared_guard(module)
         if not changed:return prior
         assembly.Write(str(target))
         check=AssemblyDefinition.ReadAssembly(str(target))

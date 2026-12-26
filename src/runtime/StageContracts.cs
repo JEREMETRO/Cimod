@@ -50,9 +50,10 @@ public class LineData:ObjectData {
 public class PathManager { public class Segment { public uint m_typeMask,m_length,m_cost,m_quality; public IDataContainer m_groupObject; public Segment[] m_connectedFrom,m_connectedTo; public virtual uint GetConnectionLengthFrom(int i){return 0;} public virtual uint GetConnectionLengthTo(int i){return 0;} } }
 public class RoadPathSegment:PathManager.Segment { public RoadData m_road; public int m_minLane,m_maxLane; }
 public class TransportPathSegment:PathManager.Segment { public LineData m_line; public int m_stopIndex; }
+public class BuildingData:ObjectData {}
 public class CitizenData {
  public GameState m_gameState; public int m_timer,m_transportIndex,m_citizenID;
- public CharacterData m_character; public PathData m_transportPath;
+ public CharacterData m_character; public PathData m_transportPath; public BuildingData m_targetLocation;
  public LineData.Stop m_currentStop; public LineData.Vehicle m_currentTransport;
  public class PathData {
   public uint m_length; public PathManager.Segment[] m_path; public long[] m_segmentCost; public long m_pathFindTime;
@@ -66,6 +67,61 @@ public class CitizenData {
 }
 
 public static class CIM2WalkTiming {
+ public delegate object PublishedStageHandleFixture(GameState state);
+ public delegate int PublishedStageTransferFixture(GameState state,TransportPathSegment from,TransportPathSegment to,out long length);
+ public delegate int PublishedStageBuildingFixture(GameState state,BuildingData building,int citizenId,IStopData alight,out long length);
+ public static PublishedStageHandleFixture TestStagePublishedHandle;
+ public static PublishedStageTransferFixture TestStagePublishedTransfer;
+ public static PublishedStageBuildingFixture TestStagePublishedBuilding;
+ public static object PublishedStageWalkHandle(GameState state){
+  return TestStagePublishedHandle==null?null:TestStagePublishedHandle(state);
+ }
+ public static int TryGetPublishedStageTransferWalk(object handle,GameState state,TransportPathSegment from,
+                                                   TransportPathSegment to,out long length){
+  if(TestStagePublishedTransfer!=null && handle!=null)return TestStagePublishedTransfer(state,from,to,out length);
+  length=-1;return 0;
+ }
+ public static int TryGetPublishedStageBuildingWalk(object handle,GameState state,BuildingData building,int citizenId,
+                                                   IStopData alight,out long length){
+  if(TestStagePublishedBuilding!=null && handle!=null)return TestStagePublishedBuilding(state,building,citizenId,alight,out length);
+  length=-1;return 0;
+ }
+ public delegate int NearbyAlightFixture(GameState state,IStopData source,IStopData target,out long length);
+ public static NearbyAlightFixture TestNearbyAlightWalk;
+ public static int TestNearbyEpoch;
+ public static int NearbyAlightEpoch(GameState state){return state==null?-1:TestNearbyEpoch;}
+ public static bool TestNearbyPressure;
+ public static bool RegisterNearbyAlightWalk(GameState state,IStopData source,IStopData target){
+  long ignored;int status=TryGetNearbyAlightWalk(state,source,target,out ignored);
+  return status!=0 || !TestNearbyPressure;
+ }
+ public static int TryGetNearbyAlightWalk(GameState state,IStopData source,IStopData target,out long fixedLength){
+  if(TestNearbyAlightWalk!=null)return TestNearbyAlightWalk(state,source,target,out fixedLength);
+  fixedLength=-1;return 3;
+ }
+ public sealed class FixturePlanningLayout {
+  public readonly System.Collections.Hashtable Forward=new System.Collections.Hashtable();
+ }
+ public static FixturePlanningLayout TestPlanningLayout;
+ public static object PlanningLayoutKey(object handle){return handle==null?null:TestPlanningLayout;}
+ public static PathManager.Segment[] PlanningLinks(object handle,PathManager.Segment node,bool reverse){
+  var layout=PlanningLayoutKey(handle) as FixturePlanningLayout;
+  return layout==null?(reverse?node.m_connectedFrom:node.m_connectedTo):layout.Forward[node] as PathManager.Segment[];
+ }
+ public static object GameWalkRoadAccessHandle(GameState state){return GameWalkHandle(state);}
+ public static object GameStationReadHandle(GameState state){return GameWalkHandle(state);}
+ public static bool PrioritizeStationPair(object handle,GameState state,int pair){return false;}
+ public static int StationReadStatus(object handle,GameState state){return InspectStatus(handle,state);}
+ public static int StationReadRow(object handle,GameState state,PathManager.Segment node){return Row(handle,node);}
+ public static int TryReadStationDistance(object handle,GameState state,int row,int slot,bool reverse,out int pair,out uint distance){
+  pair=-1;distance=reverse?From(handle,row,slot):To(handle,row,slot);return distance==uint.MaxValue?4:1;
+ }
+ public static int TryReadStationTransfer(object handle,GameState state,TransportPathSegment from,TransportPathSegment to,out int pair,out uint distance){
+  pair=-1;long value;int status=TryGetDirectedTransferWalk(handle,from,to,out value);distance=(uint)(value*2);return status;
+ }
+ public static int TryReadStationPlatform(object handle,GameState state,IStopData stop,out int pair,out uint distance){
+  pair=-1;long value;int status=TryGetPlatformWalk(handle,stop,state,out value);distance=(uint)(value*2);return status;
+ }
  sealed class FixtureWalk {
   public GameState State;
   public System.Collections.Hashtable Index=new System.Collections.Hashtable();

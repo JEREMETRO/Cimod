@@ -14,6 +14,7 @@ class TransitPage(PageBase):
         self.add_field('transit.max_lines_enabled', form)
         self.add_field('transit.max_lines', form, '1条为直达，2条最多换乘一次。')
         self.add_field('fixes.stage_transit', form)
+        self.add_field('transit.actual_walk', form, indent=24)
         self.add_field('transit.service_enabled', form, '按预计到站时间检查可用班次。')
         self.add_field('fixes.bus_timetable', form, copy.BUS_TIMETABLE_FIX['description'])
         self.body_layout.addWidget(common)
@@ -55,6 +56,7 @@ class TransitPage(PageBase):
         known = type(value) is bool
         stage = self.editors['fixes.stage_transit']
         stage.setEnabled(known and not self._editing_locked)
+        self.editors['transit.actual_walk'].setEnabled(stage.isEnabled() and stage.isChecked())
         timetable = self.editors['fixes.bus_timetable']
         available = snapshot is not None and type(snapshot.values.get('fixes.bus_timetable')) is bool
         timetable.setEnabled(available and not self._editing_locked)

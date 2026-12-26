@@ -9,6 +9,7 @@ public class PathManager {
   public object m_queueLock,CIM2_ParallelController; public bool m_destroyed;
   public Action m_queueFirst,m_queueLast; public Segment[] m_priorityBuffer;
   public static bool CIM2_ParallelShouldStop(){return false;}
+  public static bool CIM2_ParallelMultiplayer(){return false;}
   public void CIM2_SerialThreadFunction(){}
  }
  public class PathFindAction:Action {
@@ -20,11 +21,20 @@ public class PathManager {
   public static void CIM2_ParallelPublish(Action action,Layer layer){}
  }
 }
+public static class CIM2WalkTiming {
+ public static int ReserveTimedRuntimeWorkers(int requested){return 0;}
+ public static void ReleaseTimedRuntimeWorkers(int held){}
+ public static void EnterTimedRuntimeWork(){}
+ public static void ExitTimedRuntimeWork(){}
+}
 public class CIM2ArrivalMargin {
- public class TransitJob {public Hashtable BoardMemo;}
+ public class TransitJob {public Hashtable BoardMemo;public PathManager.PathFindAction Action;public bool ServiceEnabled;}
  public class Exclusion {}
  public class DeparturePattern {public ArrayList Phases;public long Maximum;}
  public static bool TryBatch(PathManager.PathFindAction action,PathManager.Layer layer){return false;}
+ public static bool PinTimedSlice(TransitJob job){return false;}
+ public static bool ComputeTimedSlice(TransitJob job){return false;}
+ public static void ResumeTimedSlice(TransitJob job,bool finished,bool retry){}
  public static void Requeue(TransitJob job){}
  public static void Cancel(PathManager.PathFindAction action){}
  public static void Complete(TransitJob job,bool success){}

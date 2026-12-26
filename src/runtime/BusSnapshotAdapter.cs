@@ -58,6 +58,10 @@ namespace CIM2.Bus
             }
             EnsureWorldRegistered(state);
             context.LegacyMode = IsCityLegacyMode(state);
+            if (!UnityEngine.Object.ReferenceEquals(state.m_transportManager, null))
+                for (LineData line = state.m_transportManager.m_firstLine; line != null; line = line.m_nextLine)
+                    if (!line.m_complete && CanEditLine(line) && UnityEngine.Object.ReferenceEquals(line.m_gameState, state))
+                        SaveUnfinished(context, line);
 
             foreach (LineData line in BusDualDispatch.GetRegisteredLines(state))
             {
@@ -90,6 +94,27 @@ namespace CIM2.Bus
                     legacyIds,legacyDepartures,line.m_type.m_id));
                 if (!legacyMode && original != null) context.Legacy.Add(line.m_objectID, original);
             }
+        }
+
+        private static void SaveUnfinished(SaveContext context, LineData line)
+        {
+            NativeState metadata = GetNativeState(line);
+            if (metadata == null || metadata.UnfinishedDown == null) return;
+            uint[] stops = GetStopIds(line);
+            if (stops == null) return;
+            int split = BusDualDispatch.SecondaryIndex(line);
+            DaySchedule[] down = metadata.UnfinishedDown;
+            DaySchedule[] up = split < 0 ? null : metadata.UnfinishedUp ?? CopyUpwardWeek(down);
+            if (metadata.Tables != line.m_timeTables)
+                MergeLegacyChanges(down, up, ToLegacyTables(metadata.Tables), ToLegacyTables(line.m_timeTables),
+                    metadata.LegacyMode, out down, out up);
+            // Use the same extension as complete lines, but never create a
+            // departure cursor, vehicle or routing plan while editing stops.
+            context.Schedules.Add(new SavedLineSchedule(line.m_objectID, DepotId(line.m_depot), SecondaryId(line, split),
+                split, stops, metadata.LegacyMode, down, up, ToLegacyTables(line.m_timeTables),
+                -1, -1, -1, -1, -1, -1, -1, -1, new int[0], new long[0], line.m_type.m_id));
+            if (!metadata.LegacyMode && metadata.LegacyTables != null)
+                context.Legacy.Add(line.m_objectID, metadata.LegacyTables);
         }
 
         public static void EndSave()
@@ -227,6 +252,7 @@ namespace CIM2.Bus
                     if(!lines.TryGetValue(record.LineId,out line) ||
                         !System.Object.ReferenceEquals(line.m_gameState,state) || !MatchesNetworkDraft(line,record))
                         throw new InvalidDataException("Offline topology differs for line "+record.LineId);
+                    if (!line.m_complete) continue;
                     if(line.m_stops.Length<2 || !System.Object.ReferenceEquals(line.m_stops[0].m_stop,line.m_depot) ||
                         !(line.m_owner is CompanyData))
                         throw new InvalidDataException("Offline primary depot or operator differs for line "+record.LineId);
@@ -403,7 +429,7 @@ namespace CIM2.Bus
             if (UnityEngine.Object.ReferenceEquals(state.m_transportManager, null)) return;
             var lines = new Dictionary<uint, LineData>();
             for (LineData line = state.m_transportManager.m_firstLine; line != null; line = line.m_nextLine)
-                if (IsEligibleLine(line) && line.m_complete && line.m_objectID != 0) lines[line.m_objectID] = line;
+                if (CanEditLine(line)) lines[line.m_objectID] = line;
 
             foreach (SavedLineSchedule record in loaded.Schedules)
             {
@@ -426,6 +452,14 @@ namespace CIM2.Bus
                     DaySchedule[] up;
                     bool changed = MergeLegacyChanges(record.Down, record.Up, record.LegacyBaseline, actual,
                         record.LegacyMode, out down, out up);
+                    if (!line.m_complete)
+                    {
+                        LineData.TimeTable[] archive;
+                        if (record.LegacyMode || changed || !loaded.Legacy.TryGetValue(record.LineId, out archive))
+                            archive = native;
+                        StoreUnfinished(line, down, up, record.LegacyMode, archive, native);
+                        continue;
+                    }
                     string error;
                     if (!BusDualDispatch.TryRegister(line, down, up, out error))
                     {
@@ -475,7 +509,7 @@ namespace CIM2.Bus
         private static uint[] GetStopIds(LineData line)
         {
             var stops = line.m_stops;
-            if (stops == null || stops.Length == 0) return null;
+            if (stops == null || stops.Length == 0) return line.m_complete ? null : new uint[0];
             var ids = new uint[stops.Length];
             for (int index = 0; index < stops.Length; index++)
             {

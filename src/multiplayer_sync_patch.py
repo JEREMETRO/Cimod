@@ -152,7 +152,9 @@ def _stage_teardown(method):
     # The teardown belongs to the installed generation, including released
     # Stage v4. Validate its own reviewed template before a migration replaces it.
     if reader is stage:
-        template,stream=stage._template(v3=stage._v3(module),v4=stage._v4(module))
+        template,stream=stage._template(v3=stage._v3(module), v4=stage._v4(module),
+                                        v5=stage._v5(module), v6=stage._v6(module), v7=stage._v7(module),
+                                        v8=stage._v8(module), v9=stage._v9(module))
     else:
         template,stream=reader._template()
     try:

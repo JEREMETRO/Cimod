@@ -30,7 +30,12 @@ def _multiplayer_teardown(method):
     items=list(method.Body.Instructions)
     if not any(str(i.Operand).startswith(('CIM2_MULTIPLAYER_BEGIN:','CIM2_MULTIPLAYER_END:')) for i in items) and not any(str(t.FullName).startswith('CIM2MultiplayerSync') for t in method.Module.Types):return []
     from multiplayer_sync_patch import inspect as inspect_multiplayer, _blocks as multiplayer_blocks
-    if not inspect_multiplayer(method.Module)['enabled']:raise RuntimeError('Unverified multiplayer teardown block')
+    from bus_timetable_patch import native_view
+    # The timetable's independently verified frame hook is outside the
+    # multiplayer contract. Expose originals only for the peer read.
+    with native_view(method.Module):
+        if not inspect_multiplayer(method.Module)['enabled']:
+            raise RuntimeError('Unverified multiplayer teardown block')
     return multiplayer_blocks(method)
 
 
@@ -89,11 +94,17 @@ def _targets(module):
 
 
 
-def _template(*, v3=False, v4=False, v5=False, v6=False):
+def _template(*, v3=False, v4=False, v5=False, v6=False, v7=False, v8=False, v9=False):
     from System import Array,Byte
     from System.IO import MemoryStream
     from Mono.Cecil import AssemblyDefinition
-    if v6:
+    if v9:
+        from stage_frozen_pre_shared_walk import BLOB
+    elif v8:
+        from stage_frozen_pre_nearby_alight import BLOB
+    elif v7:
+        from stage_frozen_pre_partial import BLOB
+    elif v6:
         from stage_frozen_033 import BLOB
     elif v3:
         from stage_v3_blob import BLOB
@@ -147,7 +158,7 @@ def _v3(module):
     if helper is None:
         return False
     methods = {str(method.Name) for method in helper.Methods}
-    return 'TimingOptions' in methods and 'NearbyWalk' not in methods
+    return 'TimingOptions' in methods and 'NearbyWalk' not in methods and 'StageNearbyAlightWalkVersion' not in methods
 
 
 def _v4(module):
@@ -155,7 +166,8 @@ def _v4(module):
     if helper is None:
         return False
     methods = {str(method.Name) for method in helper.Methods}
-    return 'TimingOptions' in methods and 'NearbyWalk' in methods and 'OriginalForecast' not in methods
+    return ('TimingOptions' in methods and 'NearbyWalk' in methods and 'OriginalForecast' not in methods
+            and 'StageNearbyAlightWalkVersion' not in methods)
 
 
 def _v5(module):
@@ -166,6 +178,25 @@ def _v5(module):
 def _v6(module):
     helper=module.GetType(HELPER)
     return helper is not None and any(m.Name=='PhysicalStageWalk' for m in helper.Methods) and not any(m.Name=='BusTryNextBoard' for m in helper.Methods)
+
+
+def _v7(module):
+    helper=module.GetType(HELPER)
+    return helper is not None and any(m.Name=='BusTryNextBoard' for m in helper.Methods) and not any(m.Name=='StageTransferDistance' for m in helper.Methods)
+
+
+def _v8(module):
+    helper=module.GetType(HELPER)
+    return helper is not None and any(m.Name=='StageTransferDistance' for m in helper.Methods) and not any(
+        m.Name=='StageNearbyAlightWalkVersion' for m in helper.Methods)
+
+
+def _v9(module):
+    helper=module.GetType(HELPER)
+    if helper is None:
+        return False
+    getter=next((m for m in helper.Methods if str(m.Name)=='StageNearbyAlightWalkVersion'),None)
+    return getter is not None and getter.HasBody and [str(i.OpCode) for i in getter.Body.Instructions]==['ldc.i4.1','ret']
 
 
 def _stage_entry(method):
@@ -215,6 +246,12 @@ def rebind_stage_service_bridge(module, *, enabled=None,gap=None,buffer=None):
 
 
 def inspect_stage_transit(module):
+    from bus_timetable_patch import native_view
+    with native_view(module):
+        return _inspect_stage_transit(module)
+
+
+def _inspect_stage_transit(module):
     if _legacy(module):
         from stage_legacy_reader import inspect_stage_transit as inspect_legacy
         return inspect_legacy(module)
@@ -230,6 +267,12 @@ def inspect_stage_transit(module):
         # Older exact templates expose only the members in their own frozen
         # ledger. A current geometry helper may need additional native methods.
         from stage_frozen_access import ACCESS,ACCESS_NATIVE
+    if 'StageNearbyAlightWalkVersion' in own_methods:
+        from stage_frozen_access import ACCESS as direct_access, ACCESS_NATIVE as direct_native
+        installed=tuple(str(f.Constant) for f in helpers[0].Fields if str(f.Name).startswith('CIM2_Access_'))
+        # Fresh Stage no longer borrows the local Character geometry methods.
+        # A verified migrated Stage can retain its old access ledger for undo.
+        if installed==direct_access:ACCESS,ACCESS_NATIVE=direct_access,direct_native
     targets=_targets(module)
     shutdown=next(m for m,hook in targets if str(m.DeclaringType.FullName)=='GameState' and str(m.Name)=='OnDestroy')
     foreign={str(shutdown.FullName):_multiplayer_teardown(shutdown)}
@@ -304,7 +347,7 @@ def inspect_stage_transit(module):
             if m not in candidates:continue
             if m.HasBody and any(str(getattr(getattr(i.Operand,'DeclaringType',None),'FullName','')).startswith(HELPER) for i in m.Body.Instructions) and str(m.FullName) not in allowed:
                 raise RuntimeError('修复组件校验失败。')
-    template,stream=_template(v3=_v3(module), v4=_v4(module), v5=_v5(module), v6=_v6(module))
+    template,stream=_template(v3=_v3(module), v4=_v4(module), v5=_v5(module), v6=_v6(module), v7=_v7(module), v8=_v8(module), v9=_v9(module))
     try:
         expected_types={str(t.FullName):type_shape(t) for t in walk(template.MainModule.Types) if str(t.FullName).startswith(HELPER)}
         actual_types={str(t.FullName):type_shape(t) for t in walk([helpers[0]])}
@@ -325,13 +368,100 @@ def needs_upgrade(module):
     version=routing_runtime_version(module)
     if not any(str(t.FullName) == HELPER for t in module.Types):
         return False
-    if version!='current' or _legacy(module) or _v2(module) or _v3(module) or _v4(module) or _v5(module) or _v6(module):
+    if version!='current' or _legacy(module) or _v2(module) or _v3(module) or _v4(module) or _v5(module) or _v6(module) or _v7(module) or _v8(module) or _v9(module):
         return inspect_stage_transit(module)
     return False
 
 
+def _refresh_current_stage_helper(module):
+    """Upgrade the verified helper without rewriting co-owned native hook bodies."""
+    from Mono.Cecil import FieldDefinition
+    from runtime_import import merge_helper
+
+    if not ((_v7(module) or _v8(module) or _v9(module)) and inspect_stage_transit(module)):
+        raise RuntimeError('Expected a verified Stage predecessor')
+    _ensure_stage_walk_contract(module)
+    if not (_v7(module) or _v8(module) or _v9(module)):
+        return inspect_stage_transit(module)  # Arrival may have refreshed this verified peer.
+    old=module.GetType(HELPER)
+    old_index=module.Types.IndexOf(old)
+    # Cecil resolves constants through the current owner module. Read them
+    # before detaching the verified predecessor from that module.
+    ledger=[(str(field.Name),field.Attributes,str(field.Constant)) for field in old.Fields
+            if str(field.Name).startswith('CIM2_Access_')]
+    timing=_timing_options(next(m for m in old.Methods if str(m.Name)=='TimingOptions'))
+    template,stream=_template()
+    source=template.MainModule.GetType(HELPER)
+    allowed={str(member.FullName) for t in walk([source]) for member in [t,*t.Methods,*t.Fields]}
+    attributes=[(member,member.Attributes) for t in walk(module.Types) for member in [*t.Methods,*t.Fields]]
+    references=list(module.AssemblyReferences)
+    hooks=[]
+    try:
+        for t in walk(module.Types):
+            if t==old or str(t.FullName).startswith(HELPER+'/'):continue
+            for method in t.Methods:
+                if not method.HasBody:continue
+                for instruction in method.Body.Instructions:
+                    value=instruction.Operand
+                    owner=getattr(value,'DeclaringType',None)
+                    if owner is None or (str(owner.FullName)!=HELPER and not str(owner.FullName).startswith(HELPER+'/')):
+                        continue
+                    if str(value.FullName) not in allowed:
+                        raise RuntimeError('Stage upgrade cannot bind peer reference: '+str(value.FullName))
+                    hooks.append((instruction,value))
+        module.Types.Remove(old)
+        try:
+            new=merge_helper(module,template,HELPER)
+            if any(str(f.Name).startswith('CIM2_Access_') for f in new.Fields):
+                raise RuntimeError('Stage upgrade attempted to change native member access')
+            for name,flags,value in ledger:
+                saved=FieldDefinition(name,flags,module.TypeSystem.String)
+                saved.Constant=value;new.Fields.Add(saved)
+            members={str(member.FullName):member for t in walk([new]) for member in [t,*t.Methods,*t.Fields]}
+            for instruction,previous in hooks:instruction.Operand=members[str(previous.FullName)]
+            rebind_stage_service_bridge(module,**timing)
+            if not inspect_stage_transit(module):raise RuntimeError('Stage upgrade did not validate')
+        except BaseException:
+            for instruction,previous in hooks:instruction.Operand=previous
+            for member,flags in attributes:member.Attributes=flags
+            current=module.GetType(HELPER)
+            if current is not None:module.Types.Remove(current)
+            module.Types.Insert(old_index,old)
+            module.AssemblyReferences.Clear()
+            for reference in references:module.AssemblyReferences.Add(reference)
+            raise
+        return True
+    finally:
+        template.Dispose();stream.Dispose()
+
+
+def _ensure_stage_walk_contract(module):
+    from walk_timing_blob import SOURCE_SHA256
+    if 'TransitStagePublishedWalk.cs' not in SOURCE_SHA256:
+        return
+    required = {
+        'System.Object CIM2WalkTiming::PublishedStageWalkHandle(GameState)',
+        'System.Int32 CIM2WalkTiming::TryGetPublishedStageTransferWalk(System.Object,GameState,TransportPathSegment,TransportPathSegment,System.Int64&)',
+        'System.Int32 CIM2WalkTiming::TryGetPublishedStageBuildingWalk(System.Object,GameState,BuildingData,System.Int32,IStopData,System.Int64&)',
+    }
+    from walk_timing_patch import install_walk_timing, refresh_walk_timing
+    from arrival_patch import routing_runtime_needs_upgrade, refresh_routing_runtime
+    walk=module.GetType('CIM2WalkTiming')
+    if walk is None:
+        install_walk_timing(module)
+    elif not required.issubset(str(m.FullName) for m in walk.Methods if m.IsStatic and m.IsPublic):
+        if module.GetType('CIM2ArrivalMargin') is not None and routing_runtime_needs_upgrade(module):
+            refresh_routing_runtime(module)
+        else:
+            refresh_walk_timing(module)
+    walk=module.GetType('CIM2WalkTiming')
+    if walk is None or not required.issubset(str(m.FullName) for m in walk.Methods if m.IsStatic and m.IsPublic):
+        raise RuntimeError('Shared Stage walking contract did not install')
+
+
 def install_stage_transit(module):
     from Mono.Cecil.Cil import Instruction as I,OpCodes as O
+    if _v7(module) or _v8(module) or _v9(module):return _refresh_current_stage_helper(module)
     timing = {}
     if _legacy(module):
         from stage_legacy_reader import remove_stage_transit as remove_legacy
@@ -354,6 +484,7 @@ def install_stage_transit(module):
         if any(m.Name=='PhysicalStageWalk' for m in authored.Methods) and module.GetType('CIM2WalkTiming') is None:
             from walk_timing_patch import install_walk_timing
             install_walk_timing(module)
+        _ensure_stage_walk_contract(module)
         helper=merge_helper(module,template,HELPER)
     finally:template.Dispose();stream.Dispose()
     methods={str(m.Name):m for m in helper.Methods}

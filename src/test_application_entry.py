@@ -110,6 +110,7 @@ print(json.dumps(outcome))
             def inspect(self, target):
                 return EditorSnapshot(FileIdentity(target, cli_smoke.sha256(target), None),
                     {'hidpi.enabled': False, 'fixes.ui_mesh_capacity': False, 'fixes.object_display': False,
+                     'fixes.pov_camera': False, 'fixes.bus_timetable': False,
                      'fixes.stage_transit': False, 'fixes.map_recovery': False,
                      'fixes.multiplayer_sync': False}, {}, 'protocol-fixture')
 

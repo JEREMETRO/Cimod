@@ -23,6 +23,37 @@ class AssemblyEditor:
     module intentionally refuses to patch an unknown assembly hash.
     """
 
+    # Per-editor modules allow both signed installers in the same UI process.
+    # Direct users of this editor keep the walking runtime by default.
+    import arrival_patch as arrival
+    import stage_transit_patch as stage
+    import multiplayer_sync_patch as multiplayer
+    import transit_install as transit
+    import autosave_editor as autosave
+    walking = True
+
+    def _write_candidate_percent(self, module, percent):
+        return configure_candidate_percent(module, percent)
+
+    def _write_transit_runtime(self, module, maximum, enabled, gap, buffer, strength, percent):
+        # A direct edit can encounter the outer simulation or loading layer.
+        # Its reversible backups reference methods that the installer replaces.
+        # EditorService has already removed these layers on its private copy.
+        restore = None
+        if self.walking:
+            from simulation_optimization import (OWNERS, WALK_ONLY, remove,
+                                                 install, install_walk_preparation)
+            if any(module.GetType(name) is not None for name in OWNERS):
+                restore = install_walk_preparation if module.GetType(WALK_ONLY) is not None else install
+                if not remove(module):
+                    raise RuntimeError('无法验证已安装的模拟组件。')
+        self.transit.install_transit_guards(module, maximum, enabled, gap, buffer)
+        configure_search_strength(module, strength)
+        result = self._write_candidate_percent(module, percent)
+        if restore is not None and not restore(module):
+            raise RuntimeError('无法恢复已安装的模拟组件。')
+        return result
+
     def close(self) -> None:
         """Release the parser before a file operation completes."""
         parser = getattr(self, 'pe', None)
@@ -428,7 +459,6 @@ class AssemblyEditor:
         import clr
         clr.AddReference(str(RESOURCE_ROOT / 'data/Mono.Cecil/lib/net40/Mono.Cecil.dll'))
         from Mono.Cecil import AssemblyDefinition
-        from transit_install import install_transit_guards
         source = self.path.with_name(self.path.name + '.cim2mod.source.tmp')
         target = self.path.with_name(self.path.name + '.cim2mod.tmp')
         assembly = None
@@ -438,9 +468,9 @@ class AssemblyEditor:
             source.write_bytes(self.data)
             assembly = AssemblyDefinition.ReadAssembly(str(source))
             self._patch_tickidle_transit_multiplier(assembly, multiplier)
-            install_transit_guards(assembly.MainModule, maximum, bool(transit_service_enabled), gap, buffer)
-            configure_search_strength(assembly.MainModule, transit_search_strength)
-            transit_candidate_percent=configure_candidate_percent(assembly.MainModule,transit_candidate_percent)
+            transit_candidate_percent = self._write_transit_runtime(
+                assembly.MainModule, maximum, bool(transit_service_enabled), gap, buffer,
+                transit_search_strength, transit_candidate_percent)
             assembly.Write(str(target))
         finally:
             if assembly is not None: assembly.Dispose()
@@ -1072,11 +1102,9 @@ class AssemblyEditor:
                 for ins in builder_block:
                     il2.InsertAfter(cursor, ins); cursor = ins
 
-            from transit_install import install_transit_guards
-            install_transit_guards(module, max_lines, transit_service_enabled,
-                                   transit_service_gap_minutes, transit_first_departure_buffer_minutes)
-            configure_search_strength(module, transit_search_strength)
-            transit_candidate_percent=configure_candidate_percent(module,transit_candidate_percent)
+            transit_candidate_percent = self._write_transit_runtime(
+                module, max_lines, transit_service_enabled, transit_service_gap_minutes,
+                transit_first_departure_buffer_minutes, transit_search_strength, transit_candidate_percent)
             writer = __import__("Mono.Cecil").Cecil.WriterParameters(); writer.WriteSymbols = False
             if temp_path.exists(): temp_path.unlink()
             assembly.Write(str(temp_path), writer)
@@ -1123,9 +1151,10 @@ class AssemblyEditor:
         """Read validated executable patch structure, never the sidecar selection."""
         from autosave_editor import _read_runtime
         from ui_mesh_patch import ui_mesh_capacity_enabled
-        from arrival_patch import routing_optimization_state
-        from stage_transit_patch import inspect_stage_transit, stage_has_optimization
-        from multiplayer_sync_patch import inspect as inspect_multiplayer_sync
+        routing_optimization_state = self.arrival.routing_optimization_state
+        inspect_stage_transit = self.stage.inspect_stage_transit
+        stage_has_optimization = self.stage.stage_has_optimization
+        inspect_multiplayer_sync = self.multiplayer.inspect
 
         def read(module):
             stage_enabled = inspect_stage_transit(module)
@@ -1147,10 +1176,12 @@ class AssemblyEditor:
         from System.IO import MemoryStream
         from Mono.Cecil import AssemblyDefinition
         from ui_mesh_patch import ui_mesh_capacity_enabled, install_ui_mesh_capacity, remove_ui_mesh_capacity
-        from stage_transit_patch import inspect_stage_transit,install_stage_transit,remove_stage_transit
-        from multiplayer_sync_patch import (inspect as inspect_multiplayer_sync,
-                                           needs_upgrade as multiplayer_needs_upgrade,
-                                           set_enabled as set_multiplayer_sync)
+        inspect_stage_transit = self.stage.inspect_stage_transit
+        install_stage_transit = self.stage.install_stage_transit
+        remove_stage_transit = self.stage.remove_stage_transit
+        inspect_multiplayer_sync = self.multiplayer.inspect
+        multiplayer_needs_upgrade = self.multiplayer.needs_upgrade
+        set_multiplayer_sync = self.multiplayer.set_enabled
         stream = MemoryStream(Array[Byte](self.data))
         assembly = AssemblyDefinition.ReadAssembly(stream)
         target = self.path.with_name(self.path.name + '.cim2mod.fixes.tmp')
@@ -1167,12 +1198,12 @@ class AssemblyEditor:
             if ui_mesh_capacity is not None:
                 changed = (install_ui_mesh_capacity if selected_ui else remove_ui_mesh_capacity)(assembly.MainModule)
             if stage_transit is not None:
-                from transit_install import ensure_routing_runtime
+                ensure_routing_runtime = self.transit.ensure_routing_runtime
                 # Upgrade the shared runtime first so Stage can bind the timetable
                 # controls on older installations that predate Arrival preflight.
                 changed = ensure_routing_runtime(assembly.MainModule, selected_stage) or changed
                 changed = (install_stage_transit if selected_stage else remove_stage_transit)(assembly.MainModule) or changed
-                from arrival_patch import routing_optimization_state
+                routing_optimization_state = self.arrival.routing_optimization_state
                 routing_enabled = routing_optimization_state(assembly.MainModule)
                 if bool(routing_enabled) != selected_stage:
                     raise RuntimeError('算路算法优化状态校验失败。')
@@ -1208,10 +1239,10 @@ class AssemblyEditor:
     def repair_upgrade_settings(self) -> dict[str, bool]:
         """Identify strictly recognized installed runtimes that need migration."""
         from autosave_editor import _read_runtime
-        from multiplayer_sync_patch import needs_upgrade as multiplayer_needs_upgrade
+        multiplayer_needs_upgrade = self.multiplayer.needs_upgrade
         from map_recovery_patch import map_recovery_needs_upgrade
         from object_display_patch import needs_upgrade as object_display_needs_upgrade
-        from stage_transit_patch import needs_upgrade as stage_needs_upgrade
+        stage_needs_upgrade = self.stage.needs_upgrade
         return _read_runtime(self, lambda module: {
             'multiplayer_sync': multiplayer_needs_upgrade(module),
             'map_recovery': map_recovery_needs_upgrade(module),
@@ -1220,8 +1251,7 @@ class AssemblyEditor:
 
     def autosave_settings(self) -> dict:
         """Read installed autosave parameters from the executable runtime."""
-        from autosave_editor import read_autosave
-        return read_autosave(self)
+        return self.autosave.read_autosave(self)
 
     def hidpi_settings(self) -> dict:
         """Read high-DPI adaptation from the validated executable component."""
@@ -1253,13 +1283,11 @@ class AssemblyEditor:
                     sha256, _commit_assembly_pair)
 
     def autosave_needs_upgrade(self) -> bool:
-        from autosave_editor import needs_upgrade
-        return needs_upgrade(self)
+        return self.autosave.needs_upgrade(self)
 
     def patch_autosave(self, *, quicksave_enabled=None, interval_minutes=None,
                        daily_enabled=None, city_name=None, daily_directory=None) -> None:
-        from autosave_editor import patch_autosave
-        patch_autosave(self, RESOURCE_ROOT, EXPECTED_ASSEMBLY_SHA256,
+        self.autosave.patch_autosave(self, RESOURCE_ROOT, EXPECTED_ASSEMBLY_SHA256,
                        sha256, _commit_assembly_pair,
                        quicksave_enabled=quicksave_enabled, interval_minutes=interval_minutes,
                        daily_enabled=daily_enabled, city_name=city_name,
@@ -1278,6 +1306,17 @@ class AssemblyEditor:
         from object_display_editor import patch_object_display
         patch_object_display(self, enabled, RESOURCE_ROOT, EXPECTED_ASSEMBLY_SHA256,
                              sha256, _commit_assembly_pair)
+
+    def pov_camera_settings(self) -> bool:
+        from autosave_editor import _read_runtime
+        from pov_component import inspect
+        return _read_runtime(self, inspect)
+
+    def patch_pov_camera(self, enabled: bool) -> None:
+        from pov_component import inspect, set_enabled
+        from object_display_editor import patch_boolean_component
+        patch_boolean_component(self, enabled, RESOURCE_ROOT, EXPECTED_ASSEMBLY_SHA256,
+                                sha256, _commit_assembly_pair, 'pov_camera', inspect, set_enabled)
 
     def patch_map_recovery(self, enabled: bool) -> None:
         from map_recovery_editor import patch_map_recovery

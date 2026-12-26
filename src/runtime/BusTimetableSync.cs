@@ -9,7 +9,9 @@ namespace CIM2.Bus
     {
         const int Hello = unchecked((int)0xBA52D101);
         const int Receipt = unchecked((int)0xBA52D102);
-        internal const int Protocol = 4;
+        // Older peers reject otherwise valid timetable edits on an unfinished
+        // line. Never let them join a lockstep session under the same revision.
+        internal const int Protocol = 5;
         static readonly object Gate = new object();
         static readonly List<Session> Sessions = new List<Session>();
         static readonly string EmptyDigest=Convert.ToBase64String(new byte[32]);

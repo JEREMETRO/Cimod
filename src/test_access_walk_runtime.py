@@ -7,11 +7,12 @@ import clr
 
 ROOT = Path(__file__).resolve().parents[1]
 clr.AddReference(str(ROOT / 'data/Mono.Cecil/lib/net40/Mono.Cecil.dll'))
-from Mono.Cecil import AssemblyDefinition, FieldAttributes, FieldDefinition
+from Mono.Cecil import AssemblyDefinition, FieldAttributes, FieldDefinition, TypeAttributes, TypeDefinition
 from Mono.Cecil.Cil import Instruction, MethodBody, OpCodes
 from System import Array, Int32, Type
 from System.Threading import Thread
 from transit_install import install_transit_guards
+from test_unity_fixture import scene_free_unity
 
 
 def make_retained_fixture(target, fixture):
@@ -87,6 +88,31 @@ def make_anchor_fixture(target, fixture):
         assembly.Dispose()
 
 
+def make_waiting_fixture(target, fixture, optimized):
+    """Count lease sweeps on the same walker with process optimization on or off."""
+    assembly = AssemblyDefinition.ReadAssembly(str(target))
+    try:
+        module = assembly.MainModule
+        if optimized:
+            marker = TypeDefinition('', 'CIM2SimulationParallel',
+                                    TypeAttributes.NotPublic | TypeAttributes.Abstract | TypeAttributes.Sealed,
+                                    module.TypeSystem.Object)
+            module.Types.Add(marker)
+        lease = next(t for t in module.GetType('CIM2WalkTiming').NestedTypes if t.Name == 'WalkQueueLease')
+        count = FieldDefinition('FixturePolls', FieldAttributes.Public | FieldAttributes.Static,
+                                module.TypeSystem.Int32)
+        lease.Fields.Add(count)
+        poll = next(m for m in lease.Methods if m.Name == 'Poll')
+        first = poll.Body.Instructions[0]
+        il = poll.Body.GetILProcessor()
+        for instruction in [Instruction.Create(OpCodes.Ldsfld, count), Instruction.Create(OpCodes.Ldc_I4_1),
+                            Instruction.Create(OpCodes.Add), Instruction.Create(OpCodes.Stsfld, count)]:
+            il.InsertBefore(first, instruction)
+        assembly.Write(str(fixture))
+    finally:
+        assembly.Dispose()
+
+
 def main():
     folder = ROOT / 'jobs/test_workspace/access-walk'
     folder.mkdir(parents=True, exist_ok=True)
@@ -94,6 +120,9 @@ def main():
     compiler = Path(os.environ['WINDIR']) / 'Microsoft.NET/Framework/v4.0.30319/csc.exe'
     with tempfile.TemporaryDirectory(dir=folder) as temp:
         temp = Path(temp)
+        # The standalone CLR has no engine to resolve CompareBaseObjects.
+        # Keep the native walk, queue and frame code intact in the game DLL.
+        scene_free_unity(managed / 'UnityEngine.dll', temp / 'UnityEngine.dll')
         assembly = AssemblyDefinition.ReadAssembly(str(ROOT / 'data/test_Assembly-CSharp.dll'))
         try:
             install_transit_guards(assembly.MainModule, 0, True, 180, 30)
@@ -106,6 +135,11 @@ def main():
         anchor_fixture = temp / 'anchor-fixture.dll'
         make_anchor_fixture(target, anchor_fixture)
         subprocess.run([str(exe), str(anchor_fixture), str(managed), '--anchor-cache'], check=True, timeout=60)
+        for mode in ('off', 'on'):
+            waiting_fixture = temp / f'waiting-{mode}.dll'
+            make_waiting_fixture(target, waiting_fixture, mode == 'on')
+            subprocess.run([str(exe), str(waiting_fixture), str(managed), f'--access-wait-{mode}'],
+                           check=True, timeout=60)
         subprocess.run([str(exe), str(target), str(managed)], check=True, timeout=60)
         fixture = temp / 'retained.dll'
         make_retained_fixture(target, fixture)

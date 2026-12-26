@@ -8,7 +8,34 @@ def has_liveness_fix(module):
     path = next((t for t in module.Types if str(t.Name) == 'PathManager'), None)
     action = next((t for t in path.NestedTypes if str(t.Name) == 'PathFindAction'), None) if path else None
     names = {str(m.Name) for m in action.Methods} if action else set()
-    return all(FINITE + suffix in names for suffix in ('', 'P0', 'P1'))
+    return FINITE in names
+
+
+# Normalized IL from the unaccelerated 0.3.6 path guard after exact rev. 2 removal.
+_RELEASE_036_GUARD = 'c9d31726921ae77471f13a56e4f0d221f14d0d2718f04288d3c1bb01b03a6e4c'
+
+
+def migrate_shared_guard(module):
+    """Establish the shared line-limit guard when moving from a released runtime."""
+    action=module.GetType('PathManager/PathFindAction')
+    if action is None:
+        return False
+    guards=[m for m in action.Methods if str(m.Name)==GUARD]
+    if not guards:
+        return False
+    markers=[m for m in action.Methods if str(m.Name)==FINITE]
+    if len(guards)!=1 or len(markers)>1:
+        raise RuntimeError('线路数检查组件重复。')
+    if markers:
+        calls=[i for i in guards[0].Body.Instructions if str(i.OpCode)=='call' and i.Operand==markers[0]]
+        if len(calls)!=1:
+            raise RuntimeError('线路数检查组件的原生引用不匹配。')
+        return False
+    from simulation_optimization import method_digest
+    if method_digest(guards[0])!=_RELEASE_036_GUARD:
+        raise RuntimeError('旧版线路数检查组件校验失败。')
+    repair_max_lines(module,action,module.GetType('PathManager/Segment'))
+    return True
 
 
 def repair_max_lines(module, action, segment):
@@ -21,6 +48,9 @@ def repair_max_lines(module, action, segment):
     finite = MethodDefinition(FINITE, MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
                               module.TypeSystem.Boolean)
     finite.Parameters.Add(ParameterDefinition('candidate', ParameterAttributes(0), segment))
+    previous=next((m for m in action.Methods if str(m.Name)==FINITE),None)
+    if previous is not None:
+        action.Methods.Remove(previous)
     action.Methods.Add(finite)
     finite.Body.InitLocals = True
     slow, fast, following = [VariableDefinition(segment) for _ in range(3)]

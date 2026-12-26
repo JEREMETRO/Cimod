@@ -1,6 +1,6 @@
 # Cimod
 
-Cimod 是 Cities in Motion 2 v1.6.3 的 Windows 修改器。它可编辑居民出行偏好、公交寻路和运营时段、日常活动及游戏修复。0.3.5 改进可自定义间隔和上下行时刻表。在「公交出行」中，相关开关位于公交算路补丁之后。详见[变更记录](CHANGELOG.md)与[验证范围](docs/releases/0.3.5-acceptance.md)。
+Cimod 是 Cities in Motion 2 v1.6.3 的 Windows 修改器。它可编辑居民出行偏好、公交寻路和运营时段、日常活动及游戏修复。0.3.7 新增[第一人称视角和步行距离选项](docs/usage.md)，并改进双向时刻表。详见[变更记录](CHANGELOG.md)。
 
 ## 使用
 
@@ -24,6 +24,6 @@ $python = (Resolve-Path .\.venv\Scripts\python.exe).Path
 .\build_portable.ps1 -PythonExe $python -BuildOnly
 ```
 
-完整便携包还要求在构建前备齐与清单匹配的本地 `data/runtime64`。本地构建输出位于 `build/local/v0.3.4/package/Cimod.exe`。完整候选验证另外要求本机游戏与验证夹具。见[开发说明](docs/DEVELOPMENT.md)与[构建和发布说明](docs/RELEASING.md)。
+完整便携包还要求在构建前备齐与清单匹配的本地 `data/runtime64`。本地构建输出位于 `build/local/v0.3.7/package/Cimod.exe`。完整候选验证另外要求本机游戏与验证夹具。见[开发说明](docs/DEVELOPMENT.md)与[构建和发布说明](docs/RELEASING.md)。
 
 Cimod 源码采用 [GPL-3.0-only](LICENSE)。随附第三方文件适用其各自[许可](THIRD_PARTY_NOTICES.md)。Cities in Motion 2 及游戏文件归各自权利人所有。

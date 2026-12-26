@@ -81,7 +81,12 @@ public static class BusTimetableSyncHarness
                     garage.m_prefabObject=prefab;stop=garage;
                     if(i==0)Line.m_depot=garage;
                 }
-                else stop=Blank<StopData>();
+                else
+                {
+                    StopData station=Blank<StopData>();
+                    station.m_prefabObject=Blank<StopObject>();
+                    stop=station;
+                }
                 stop.m_owner=Owner;stop.m_gameState=State;stop.m_objectID=(uint)(100+i);
                 Line.m_stops[i]=new LineData.Stop();Line.m_stops[i].m_stop=(IStopData)stop;
             }
@@ -231,8 +236,30 @@ public static class BusTimetableSyncHarness
                        "disagreeing save SHA deterministically imports the common native projection");
         }
     }
+    static void UnfinishedFrame()
+    {
+        var a = new City(0);
+        var b = new City(1);
+        a.Line.m_complete = b.Line.m_complete = false;
+        Handshake(a,b);
+        BusScheduleAction local = Submit(a, Draft(368,395), 0);
+        var remote = (BusScheduleAction)Send(local,b.Players[0]);
+        Assert(local.CheckAction(a.State) && remote.CheckAction(b.State),"unfinished line edits must pass both checks");
+        local.ApplyAction(a.State);
+        remote.ApplyAction(b.State);
+        foreach (City city in new[] { a,b })
+        {
+            Assert(BusDualDispatch.GetSchedule(city.Line,Direction.Down,2)==null,"unfinished network line was dispatched");
+            city.Line.m_complete = true;
+            BusGameAdapter.EnsureRegistered(city.Line);
+            Assert(Head(city,Direction.Down)==368*Minute && Head(city,Direction.Up)==395*Minute,
+                "completion did not apply the same timetable on both peers");
+        }
+    }
+
     static void Run()
     {
+        UnfinishedFrame();
         MultiTransportFrame();
         City left=new City(0),right=new City(1);
         Handshake(left,right);
@@ -440,3 +467,5 @@ public static class BusTimetableSyncHarness
     static int Main(){try{Run();return 0;}catch(Exception ex){System.Console.Error.WriteLine(ex);return 1;}}
 }
 #endif
+
+

@@ -26,6 +26,7 @@ NO_BACKUP = '此文件没有可恢复的备份。'
 STAGE_FIX = {'title': '算路算法优化', 'confirm': SAVE_ITEM,
              'upgrade': '现有补丁待升级。保持勾选并保存即可启用算路算法优化。'}
 HIDPI_FIX = {'title': '高分屏适配'}
+POV_DESCRIPTION = '开启后，可点击车辆或市民详情页的摄像机按钮进入第一人称视角。'
 BUS_TIMETABLE_FIX = {'description': '设置各交通方式线路的服务时段、班距、车型或编组。双车库线路分别设置上下行。',
                      'confirm': '保存线路排班设置'}
 FIXES = {

@@ -21,6 +21,7 @@ def main() -> None:
         "BusServiceCalendar", "BusTimetableConversion", "BusDualDispatch", "BusDepotTransfer", "BusVehicleNeeds",
         "BusTimetableWindow", "BusTimetablePreview", "BusTimetableSnapshot", "BusSaveCarrier",
         "BusGameAdapter", "BusSnapshotAdapter", "BusTimetableSync", "BusTimetableTemplates",
+        "BusTimetableText", "BusVehicleCondition", "BusNativeRouting",
     ]
     original = ROOT / "data/test_Assembly-CSharp.dll"
     sys.path.insert(0, str(ROOT / "tools"))

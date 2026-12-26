@@ -19,7 +19,7 @@ public static partial class CIM2ArrivalMargin {
   public bool ContainsKey(S node){return this[node]>=0;}
  }
  sealed class TransitTopology {
-  public GameState State;public LineData First;
+  public GameState State;public LineData First;public object WalkLayout;
   public TopologyIndex Indices=new TopologyIndex();public TransportPathSegment[] Nodes;public int[][] Incoming,Positions;
   public int Index(S node){return Indices[node];}
  }
@@ -36,24 +36,30 @@ public static partial class CIM2ArrivalMargin {
   if(node==null || build.Graph.Indices.ContainsKey(node))return true;
   if(build.Nodes.Count>=65536)return false;build.Graph.Indices[node]=build.Nodes.Count;build.Nodes.Add(node);return true;
  }
+ // Positions address slots in a particular ordered walking graph. A road
+ // edit can change this order even when the line list itself is unchanged.
+ static bool SameWalkLayout(TimedSearchWork work,TransitTopology topology){
+  return Object.ReferenceEquals(topology.WalkLayout,CIM2WalkTiming.PlanningLayoutKey(work.WalkHandle));
+ }
  static TransitTopology CoveredTopology(TimedSearchWork work,TransitTopology topology){
   var manager=work.State.m_transportManager;
-  if(topology==null || topology.Nodes==null || topology.State!=work.State || manager==null || topology.First!=manager.m_firstLine)return null;
+  if(topology==null || topology.Nodes==null || !SameWalkLayout(work,topology) || topology.State!=work.State || manager==null || topology.First!=manager.m_firstLine)return null;
   foreach(S node in work.Origins.Keys)if(topology.Index(node)<0)return null;
   foreach(S node in work.Ends.Keys)if(topology.Index(node)<0)return null;return topology;
  }
  static TransitTopology GetTopology(TimedSearchWork work){
+  if(work.ParallelTopology!=null)return CoveredTopology(work,work.ParallelTopology);
   var manager=work.State.m_transportManager;if(manager==null)return null;
   var generation=TopologyCache;var topology=generation.Value;
-  if(topology!=null && topology.State==work.State && topology.First==manager.m_firstLine)return CoveredTopology(work,topology);
+  if(topology!=null && topology.State==work.State && topology.First==manager.m_firstLine && SameWalkLayout(work,topology))return CoveredTopology(work,topology);
   // Only one worker constructs a generation. Other requests immediately use
   // the original reverse search; no simulation-thread lock or wait is added.
   if(Interlocked.CompareExchange(ref generation.Building,1,0)==0){
    if(!Object.ReferenceEquals(generation,TopologyCache)){Interlocked.Exchange(ref generation.Building,0);return null;}
    topology=generation.Value;
-   if(topology!=null && topology.State==work.State && topology.First==manager.m_firstLine){Interlocked.Exchange(ref generation.Building,0);return CoveredTopology(work,topology);}
+   if(topology!=null && topology.State==work.State && topology.First==manager.m_firstLine && SameWalkLayout(work,topology)){Interlocked.Exchange(ref generation.Building,0);return CoveredTopology(work,topology);}
    try{var build=generation.Pending;generation.Pending=null;
-    if(build==null || build.Graph.State!=work.State || build.Graph.First!=manager.m_firstLine){build=new TopologyBuild();build.Generation=generation;build.Graph=new TransitTopology();build.Graph.State=work.State;build.Graph.First=manager.m_firstLine;build.Line=manager.m_firstLine;}work.TopologyBuild=build;}
+    if(build==null || build.Graph.State!=work.State || build.Graph.First!=manager.m_firstLine || !SameWalkLayout(work,build.Graph)){build=new TopologyBuild();build.Generation=generation;build.Graph=new TransitTopology();build.Graph.State=work.State;build.Graph.WalkLayout=CIM2WalkTiming.PlanningLayoutKey(work.WalkHandle);build.Graph.First=manager.m_firstLine;build.Line=manager.m_firstLine;}work.TopologyBuild=build;}
    catch{Interlocked.Exchange(ref generation.Building,0);throw;}
   }
   return null;
@@ -80,7 +86,7 @@ public static partial class CIM2ArrivalMargin {
    }
    if(build.Node>=build.Nodes.Count){build.Done=true;break;}
    if(!build.InRow){
-    used++;build.From=((TransportPathSegment)build.Nodes[build.Node]).m_connectedFrom;build.Edge=0;build.RowIds.Clear();build.RowSlots.Clear();build.InRow=true;continue;
+    used++;build.From=CIM2WalkTiming.PlanningLinks(work.WalkHandle,(TransportPathSegment)build.Nodes[build.Node],true);build.Edge=0;build.RowIds.Clear();build.RowSlots.Clear();build.InRow=true;continue;
    }
    if(build.From==null || build.Edge>=build.From.Length){
     build.Incoming.Add((int[])build.RowIds.ToArray(typeof(int)));build.Positions.Add((int[])build.RowSlots.ToArray(typeof(int)));build.Node++;build.InRow=false;build.From=null;continue;
@@ -93,7 +99,7 @@ public static partial class CIM2ArrivalMargin {
   work.PotentialBuildPops+=used;
   if(build.Done){
    var graph=build.Graph;
-   if(build.Disabled){graph=new TransitTopology();graph.State=build.Graph.State;graph.First=build.Graph.First;}
+   if(build.Disabled){graph=new TransitTopology();graph.State=build.Graph.State;graph.First=build.Graph.First;graph.WalkLayout=build.Graph.WalkLayout;}
    else {graph.Nodes=(TransportPathSegment[])build.Nodes.ToArray(typeof(TransportPathSegment));graph.Incoming=(int[][])build.Incoming.ToArray(typeof(int[]));graph.Positions=(int[][])build.Positions.ToArray(typeof(int[]));}
    // A retired generation may receive a final write, but it is never again a
    // static root. Invalidation cannot be undone by a late old-world builder.
@@ -145,13 +151,13 @@ public static partial class CIM2ArrivalMargin {
     long duration=view.Offsets[next]-view.Offsets[node.m_stopIndex];if(duration>=0)ride=SearchWeight(work.Action,node,TimedWorkProxy(work,duration));
    }
    ulong basis=SearchAdd(reverse.Costs[index],ride),changedBasis=SearchAdd(basis,work.Action.m_groupPenalty);
-   int walkRow=CIM2WalkTiming.Row(work.WalkHandle,node);
+   int walkRow=PlanningStationRow(work.Action,work.WalkHandle,node);
    var incoming=graph.Incoming[index];var positions=graph.Positions[index];
    for(int i=0;i<incoming.Length;i++){
     int from=incoming[i];bool exists=reverse.Has(from);if(exists && reverse.Settled[from])continue;
     ulong prefix=graph.Nodes[from].m_line==node.m_line && graph.Nodes[from].m_stopIndex+1==node.m_stopIndex?basis:changedBasis;
     if(exists && reverse.Costs[from]<=prefix)continue;
-    uint length=CIM2WalkTiming.From(work.WalkHandle,walkRow,positions[i]);if(length==uint.MaxValue)continue;
+    uint length=PlanningStationEdge(work.Action,work.WalkHandle,walkRow,positions[i],true);if(length==uint.MaxValue)continue;
     ulong cost=SearchAdd(prefix,TimedWalkCost(work,length));
     if(!exists){if(reverse.Discovered>=MaxTimedLabels){work.PotentialLimited=true;work.PotentialOmitted=true;break;}reverse.Update(from,cost,index,SearchTie(0UL,graph.Nodes[from]));}
     else if(cost<reverse.Costs[from])reverse.Update(from,cost,index,reverse.Ties[from]);

@@ -65,7 +65,7 @@ public static partial class CIM2ArrivalMargin {
   return a!=0 && b>ulong.MaxValue/a?ulong.MaxValue:a*b;
  }
  static ulong SearchWeight(A action,S node,ulong length) {
-  ulong quality=(ulong)node.m_quality*action.m_qualityPenalty,cost=(ulong)node.m_cost*action.m_costPenalty;
+  ulong quality=(ulong)ReadQuality(action,node)*action.m_qualityPenalty,cost=(ulong)node.m_cost*action.m_costPenalty;
   // Ordinary fares/quality and segment times fit two 32-bit factors. Their
   // product fits ulong exactly, avoiding divisions used only to guard overflow.
   if(length<=uint.MaxValue && quality<=uint.MaxValue-1024UL && cost<=uint.MaxValue-1024UL-quality)
@@ -105,6 +105,7 @@ public static partial class CIM2ArrivalMargin {
    if(owner.m_gameState!=null)identity^=(ulong)owner.m_gameState.m_simulationTime.Ticks;
    action.m_randomSeed=SearchTie(action.m_randomSeed^identity,null);
   }
+  BindCandidateCapture(action,owner);
   return action;
  }
  static void SearchRelax(Hashtable labels,SearchHeap heap,A action,S node,SearchLabel next,
@@ -127,7 +128,7 @@ public static partial class CIM2ArrivalMargin {
   if(physical){
    var state=RequestState(action);var job=action.CIM2_TransitJob as TransitJob;
    walkHandle=job==null?CIM2WalkTiming.GameWalkHandle(state):job.WalkHandle;
-   if(CIM2WalkTiming.InspectStatus(walkHandle,state)!=1)return;
+   if(PlanningStationStatus(job,walkHandle,state)!=1)return;
   }
   var origins=new Hashtable();var labels=new Hashtable();var heap=new SearchHeap();
   foreach(var item in action.m_startSegments) {
@@ -154,13 +155,14 @@ public static partial class CIM2ArrivalMargin {
     ulong walk=(ulong)origins[node],cost=SearchAdd(current.Cost,walk);
     if(best==null || cost<bestCost || (cost==bestCost && current.Tie<best.Tie)){best=current;bestCost=cost;bestWalk=walk;}
    }
-   if(node.m_connectedFrom==null)continue;
-   int walkRow=physical?CIM2WalkTiming.Row(walkHandle,node):-1;
-   for(int i=0;i<node.m_connectedFrom.Length;i++) {
-    S from=node.m_connectedFrom[i];
+   var predecessors=physical?CIM2WalkTiming.PlanningLinks(walkHandle,node,true):node.m_connectedFrom;
+   if(predecessors==null)continue;
+   int walkRow=physical?PlanningStationRow(action,walkHandle,node):-1;
+   for(int i=0;i<predecessors.Length;i++) {
+    S from=predecessors[i];
     if(from==null || (from.m_typeMask & action.m_requiredMask)!=action.m_requiredMask || !SegmentAllowed(action,from) || !Allowed(bans,from,node))continue;
     // Connection walk has its own unweighted cost; fare/quality concern riding.
-    uint walk=physical?CIM2WalkTiming.From(walkHandle,walkRow,i):node.GetConnectionLengthFrom(i);if(walk==uint.MaxValue)continue;ulong ride=from.m_length;
+    uint walk=physical?PlanningStationEdge(action,walkHandle,walkRow,i,true):node.GetConnectionLengthFrom(i);if(walk==uint.MaxValue)continue;ulong ride=from.m_length;
     ulong increment=SearchAdd(SearchWeight(action,from,ride+32768),walk);
     if(from.m_groupObject!=node.m_groupObject)increment=SearchAdd(increment,action.m_groupPenalty);
     object first=from.m_groupObject==null?current.FirstGroup:from.m_groupObject;

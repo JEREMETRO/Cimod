@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 import subprocess
-import tempfile
+import sys
 import unittest
 
 
@@ -16,36 +16,39 @@ class BusTimetableSnapshotTests(unittest.TestCase):
         framework = WINDOWS / "Microsoft.NET/Framework"
         compiler = framework / "v4.0.30319/csc.exe"
         clr2 = framework / "v2.0.50727"
-        with tempfile.TemporaryDirectory(prefix="bus-timetable-snapshot-") as work:
-            harness = Path(work) / "BusTimetableSnapshotHarness.exe"
-            subprocess.run(
-                [
-                    str(compiler),
-                    "/nologo",
-                    "/noconfig",
-                    "/nostdlib",
-                    "/langversion:3",
-                    "/warnaserror",
-                    f"/r:{clr2 / 'mscorlib.dll'}",
-                    f"/r:{clr2 / 'System.dll'}",
-                    f"/out:{harness}",
-                    str(SRC / "runtime/BusServiceCalendar.cs"),
-                    str(SRC / "runtime/BusTimetableConversion.cs"),
-                    str(SRC / "runtime/BusTimetableSnapshot.cs"),
-                    str(SRC / "bus_timetable_snapshot_harness.cs"),
-                ],
-                check=True,
-            )
-            result = subprocess.run(
-                [str(harness)],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=30,
-            )
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("Bus timetable snapshot fixtures passed.", result.stdout)
+        sys.path.insert(0,str(SRC.parent / "tools"))
+        from build_provenance import begin,finish
+        archive,record = begin(SRC.parent,"bus-timetable-snapshot")
+        harness = archive / "BusTimetableSnapshotHarness.exe"
+        subprocess.run(
+            [
+                str(compiler),
+                "/nologo",
+                "/noconfig",
+                "/nostdlib",
+                "/langversion:3",
+                "/warnaserror",
+                f"/r:{clr2 / 'mscorlib.dll'}",
+                f"/r:{clr2 / 'System.dll'}",
+                f"/out:{harness}",
+                str(SRC / "runtime/BusServiceCalendar.cs"),
+                str(SRC / "runtime/BusTimetableConversion.cs"),
+                str(SRC / "runtime/BusTimetableSnapshot.cs"),
+                str(SRC / "bus_timetable_snapshot_harness.cs"),
+            ],
+            check=True,
+        )
+        finish(archive,record,[harness])
+        result = subprocess.run(
+            [str(harness)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Bus timetable snapshot fixtures passed.", result.stdout)
 
 
 if __name__ == "__main__":

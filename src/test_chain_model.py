@@ -13,11 +13,13 @@ from cim2_modifier import (
     CHAIN_SELECTOR_HELPER_NAME,
     CHAIN_TEMPLATE_IDS,
     CHAIN_TEMPLATES,
+    EXPECTED_ASSEMBLY_SHA256,
     GROUPS,
     PLAN_PATCH_VERSION,
     chain_row_metrics,
     pack_daily_plan,
     packaged_smoke_test,
+    sha256,
     validate_chain_probabilities,
 )
 
@@ -163,6 +165,17 @@ smoke_result = packaged_smoke_test(smoke_target)
 assert smoke_result["ok"] is True
 assert smoke_result["patch_version"] == PLAN_PATCH_VERSION
 assert smoke_result["chain_mode"] == "template"
+assert smoke_result["unified"]["verified_settings"]["fixes.pov_camera"] is True
+baseline = Path(smoke_result["backup_root"]) / f"AllFeatures.dll.{EXPECTED_ASSEMBLY_SHA256[:16]}.bak"
+assert sha256(baseline) == EXPECTED_ASSEMBLY_SHA256
+for mode, walk in (("Walking", True), ("Classic", False)):
+    camera = smoke_result["camera_routes"][mode]
+    assert camera["settings"]["transit.actual_walk"] is walk
+    assert camera["settings"]["fixes.pov_camera"] is True
+    assert camera["settings"]["simulation.enabled"] is True
+    assert camera["settings"]["fixes.bus_timetable"] is True
+    assert Path(camera["path"]).parent == smoke_dir
+    assert sha256(Path(camera["path"])) == camera["sha256"]
 try:
     packaged_smoke_test(ROOT / "data" / "test_Assembly-CSharp.dll")
 except ValueError:

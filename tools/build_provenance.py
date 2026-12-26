@@ -6,7 +6,7 @@ import subprocess
 import time
 
 
-def begin(root, stage):
+def begin(root, stage, output=None):
     root = Path(root)
     status = subprocess.check_output(
         ['git', 'status', '--porcelain', '--untracked-files=normal'], cwd=root, text=True)
@@ -14,7 +14,10 @@ def begin(root, stage):
         raise RuntimeError('Commit source, documentation and tests before building:\n' + status)
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
     version = (root / 'VERSION').read_text(encoding='utf-8-sig').strip()
-    folder = root / 'jobs' / 'committed-builds' / commit / (stage + '-' + time.strftime('%Y%m%d-%H%M%S'))
+    if output is None:
+        import os
+        output = os.environ.get('CIMOD_COMMITTED_BUILDS')
+    folder = (Path(output) if output else root / 'jobs' / 'committed-builds') / commit / (stage + '-' + time.strftime('%Y%m%d-%H%M%S'))
     folder.mkdir(parents=True, exist_ok=False)
     record = {'commit': commit, 'application_version': version, 'stage': stage,
               'status': 'started', 'artifacts': []}

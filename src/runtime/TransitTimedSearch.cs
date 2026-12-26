@@ -16,7 +16,7 @@ public static partial class CIM2ArrivalMargin {
   public int ProxyFrame,ProxyCitizenSpeed;public ulong ProxyScale,ProxyDivisor,ProxyLimit;
   public SearchLabelMap Labels;public Hashtable Timing,Ends,Origins;public SearchHeap Heap;public SearchLabel Best;
   public SearchLabelMap Potentials;public SearchHeap PotentialHeap;public int PotentialPops;public ulong PotentialFloor;public bool PotentialStarted,PotentialFinished,PotentialLimited,PotentialOmitted;
-  public TransitTopology Topology;public IndexedReverse Reverse;public TopologyBuild TopologyBuild;public int PotentialBuildPops;
+  public TransitTopology Topology,ParallelTopology;public IndexedReverse Reverse;public TopologyBuild TopologyBuild;public int PotentialBuildPops;
   public SearchLabel UnknownTerminal;public ulong UnknownCost=ulong.MaxValue;public int UnknownEgress;
   public ArrayList Candidates=new ArrayList();public bool Finished,Cancelled,ProxyMonotone,FastWalkProxy;
   public int QueuedObsolete;
@@ -90,7 +90,7 @@ public static partial class CIM2ArrivalMargin {
    label.TimedBoardings=0;label.TimedRideTicks=label.TimedWalkTicks=0;
   }
   work.WalkHandle=null;work.Action=null;work.State=null;work.Bans=null;work.Best=work.UnknownTerminal=null;
-  work.Topology=null;work.PotentialBuildPops=0;if(work.Reverse!=null)work.Reverse.Count=work.Reverse.Discovered=0;
+  work.Topology=work.ParallelTopology=null;work.PotentialBuildPops=0;if(work.Reverse!=null)work.Reverse.Count=work.Reverse.Discovered=0;
   work.Maximum=work.Gap=work.Buffer=work.Allocated=work.Pops=work.BestEgress=work.UnknownEgress=work.PotentialPops=work.UsedLabels=0;
   work.QueuedObsolete=0;work.RecoveringEmpty=work.LabelBudgetOmitted=work.NodeBudgetOmitted=work.BudgetIncomplete=false;
   work.Recovery=null;work.RecoverySuffixes=null;work.RecoveryPeer=work.RecoveryTerminal=null;
@@ -286,7 +286,8 @@ public static partial class CIM2ArrivalMargin {
    long walked=previous==null?access:0,walkStart=time;
    if(previous!=null){
     bool linked=false;
-    if(node.m_connectedFrom!=null)for(int j=0;j<node.m_connectedFrom.Length;j++)if(node.m_connectedFrom[j]==previous){uint length=CIM2WalkTiming.From(walkHandle,CIM2WalkTiming.Row(walkHandle,node),j);linked=length!=uint.MaxValue;walked=length/2;break;}
+    var arrivals=CIM2WalkTiming.PlanningLinks(walkHandle,node,true);
+    if(arrivals!=null)for(int j=0;j<arrivals.Length;j++)if(arrivals[j]==previous){uint length=PlanningStationEdge(action,walkHandle,PlanningStationRow(action,walkHandle,node),j,true);linked=length!=uint.MaxValue;walked=length/2;break;}
     if(!linked)return ulong.MaxValue;
     if(previous.m_groupObject!=node.m_groupObject)fareGroupCharges+=action.m_groupPenalty;
     if(!continuing)boardingCharges+=action.m_groupPenalty;
@@ -361,7 +362,8 @@ public static partial class CIM2ArrivalMargin {
    bool continuing=false;
    if(previous!=null){
     var from=(TransportPathSegment)previous.Node;bool linked=false;uint connection=0;
-    if(from.m_connectedTo!=null)for(int i=0;i<from.m_connectedTo.Length;i++)if(from.m_connectedTo[i]==node){connection=CIM2WalkTiming.To(work.WalkHandle,CIM2WalkTiming.Row(work.WalkHandle,from),i);linked=connection!=uint.MaxValue;break;}
+    var departures=CIM2WalkTiming.PlanningLinks(work.WalkHandle,from,false);
+    if(departures!=null)for(int i=0;i<departures.Length;i++)if(departures[i]==node){connection=PlanningStationEdge(work.Action,work.WalkHandle,PlanningStationRow(work.Action,work.WalkHandle,from),i,false);linked=connection!=uint.MaxValue;break;}
     long walk=TimingWalk(connection/2,work.State);if(!linked || !TimingAdd(ref time,walk))return false;walks+=walk;length=SearchAdd(length,connection);walking=SearchAdd(walking,connection);
     continuing=from.m_line==node.m_line && from.m_stopIndex+1==node.m_stopIndex;
     if(from.m_groupObject!=node.m_groupObject)groups++;
@@ -484,9 +486,12 @@ public static partial class CIM2ArrivalMargin {
   return StartTimedSearchWithWalk(CIM2WalkTiming.GameWalkHandle(RequestState(action)),action,bans,maximum,gap,buffer);
  }
  static TimedSearchWork StartTimedSearchWithWalk(object walkHandle,A action,Exclusion bans,int maximum,int gap,int buffer){
+  return StartTimedSearchWithWalkAt(walkHandle,action,bans,maximum,gap,buffer,-1);
+ }
+ static TimedSearchWork StartTimedSearchWithWalkAt(object walkHandle,A action,Exclusion bans,int maximum,int gap,int buffer,long retryOrigin){
   action.m_result=null;action.m_length=0;var state=RequestState(action);
-  if(state==null || CIM2WalkTiming.InspectStatus(walkHandle,state)!=1 || action.m_startSegments==null || action.m_endSegments==null)return null;
-  var work=RentTimedWork();try{long origin=state.m_simulationTime.Ticks;
+  if(state==null || PlanningStationStatus(action.CIM2_TransitJob as TransitJob,walkHandle,state)!=1 || action.m_startSegments==null || action.m_endSegments==null)return null;
+  var work=RentTimedWork();try{long origin=retryOrigin<0?state.m_simulationTime.Ticks:retryOrigin;
   var labels=work.Labels??new SearchLabelMap();var heap=work.Heap??new SearchHeap();var timing=work.Timing??new TimedLineMemo();int allocated=0;
   var ends=work.Ends??new Hashtable();
   foreach(var item in action.m_endSegments)if(item.m_segment!=null && item.m_offset>=0 && Allowed(bans,item.m_segment,null))
@@ -630,14 +635,14 @@ public static partial class CIM2ArrivalMargin {
      AddTimedCandidate(work,current,egress,arrival,score);best=work.Best;bestCost=work.BestCost;bestEgress=work.BestEgress;bestArrival=work.BestArrival;
     }
    }
-   var previous=current.Node as TransportPathSegment;if(previous.m_connectedTo==null)continue;
-   int walkRow=CIM2WalkTiming.Row(work.WalkHandle,previous);
-   for(int edgeIndex=0;edgeIndex<previous.m_connectedTo.Length;edgeIndex++){
-    S segment=previous.m_connectedTo[edgeIndex];
+   var previous=current.Node as TransportPathSegment;var connected=CIM2WalkTiming.PlanningLinks(work.WalkHandle,previous,false);if(connected==null)continue;
+   int walkRow=PlanningStationRow(action,work.WalkHandle,previous);
+   for(int edgeIndex=0;edgeIndex<connected.Length;edgeIndex++){
+    S segment=connected[edgeIndex];
     var node=segment as TransportPathSegment;
     if(node==null || node.m_line==null || !node.m_line.m_active || !node.m_line.m_complete || !SegmentAllowed(action,node) || !Allowed(bans,previous,node) || (node.m_typeMask&action.m_requiredMask)!=action.m_requiredMask)continue;
     ulong estimate;if(!TimedGuide(work,node,out estimate))continue;
-    uint connection=CIM2WalkTiming.To(work.WalkHandle,walkRow,edgeIndex);if(connection==uint.MaxValue)continue;long time=current.Time;
+    uint connection=PlanningStationEdge(action,work.WalkHandle,walkRow,edgeIndex,false);if(connection==uint.MaxValue)continue;long time=current.Time;
     bool continuing=previous.m_line==node.m_line && previous.m_stopIndex+1==node.m_stopIndex;
     bool change=previous.m_groupObject!=node.m_groupObject;
     int groups=current.Groups+(change?1:0);
@@ -684,29 +689,30 @@ public static partial class CIM2ArrivalMargin {
  // single-line-ticket eligibility, boarding quality and suffix stay intact.
  static int EarlierTimedTransfer(TimedSearchWork work,TransportPathSegment from,TransportPathSegment chosen,long alight,long board,int lastSlot,uint originalConnection,out uint connection){
   connection=originalConnection;var line=chosen.m_line;int start=chosen.m_stopIndex;
-  if(originalConnection<=20480 || from==null || line==null || from.m_line==line || start<=1 || lastSlot<start || line.m_stops==null || lastSlot+1>=line.m_stops.Length || from.m_connectedTo==null || chosen!=line.m_stops[start].m_segment)return -1;
+  if(originalConnection<=20480 || from==null || line==null || from.m_line==line || start<=1 || lastSlot<start || line.m_stops==null || lastSlot+1>=line.m_stops.Length || chosen!=line.m_stops[start].m_segment)return -1;
   try{
   TimedLineView view=null;long anchor=0;int zones=0,quality=0,selected=-1;bool crosses=false;ulong selectedTie=ulong.MaxValue;
-  for(int edge=0;edge<from.m_connectedTo.Length;edge++){
-   var near=from.m_connectedTo[edge] as TransportPathSegment;
+  var transfers=CIM2WalkTiming.PlanningLinks(work.WalkHandle,from,false);if(transfers==null)return -1;
+  for(int edge=0;edge<transfers.Length;edge++){
+   var near=transfers[edge] as TransportPathSegment;
    if(near==null || near.m_line!=line || near.m_stopIndex<1 || near.m_stopIndex>=start || !SegmentAllowed(work.Action,near) || !Allowed(work.Bans,from,near) || (near.m_typeMask&work.Action.m_requiredMask)!=work.Action.m_requiredMask)continue;
-   int first=near.m_stopIndex;uint walk=CIM2WalkTiming.To(work.WalkHandle,CIM2WalkTiming.Row(work.WalkHandle,from),edge);if(walk==uint.MaxValue)continue;
+   int first=near.m_stopIndex;uint walk=PlanningStationEdge(work.Action,work.WalkHandle,PlanningStationRow(work.Action,work.WalkHandle,from),edge,false);if(walk==uint.MaxValue)continue;
    if((ulong)walk+20480UL>=originalConnection || walk>connection || near!=line.m_stops[first].m_segment || line.m_stops[first].m_stop==null || !line.m_stops[first].m_stop.CanStopHere())continue;
    if(view==null){
     view=TimedLine(work.Timing,line);if(view==null || start>=view.Offsets.Length || !view.Ready[start] || board<view.Offsets[start] || line.m_stops[start].m_stop==null)return -1;
     anchor=board-view.Offsets[start];for(int slot=start;slot<=lastSlot+1;slot++)zones|=1<<(line.GetZone(slot)&31);
-    crosses=line.GetZone(start)!=line.GetZone(start+1);quality=line.m_stops[start].m_stop.GetQuality();
+    crosses=line.GetZone(start)!=line.GetZone(start+1);quality=ReadPlatformQuality(work.Action,line.m_stops[start].m_stop);
    }
    // The depot quality term is identical on this line. Comparing platforms
    // is sufficient and avoids enumerating the depot's whole vehicle stock.
-   if(line.m_stops[first].m_stop.GetQuality()<quality || (line.GetZone(first)!=line.GetZone(first+1))!=crosses)continue;
+   if(ReadPlatformQuality(work.Action,line.m_stops[first].m_stop)<quality || (line.GetZone(first)!=line.GetZone(first+1))!=crosses)continue;
    int extraZones=zones;bool valid=true;
    for(int slot=first;slot<start;slot++){
     var node=line.m_stops[slot].m_segment;var next=line.m_stops[slot+1].m_segment;
     // Quality is a per-segment disutility rate, not a flag saying this
     // concrete vehicle becomes worse when boarded earlier. Equal positive
     // rates must work in cities whose common service quality is below 100.
-    if(node==null || next==null || node.m_quality>chosen.m_quality || node.m_groupObject!=chosen.m_groupObject || !SegmentAllowed(work.Action,node) || (node.m_typeMask&work.Action.m_requiredMask)!=work.Action.m_requiredMask || !Allowed(work.Bans,node,next) || slot+1>=view.Ready.Length || !view.Ready[slot] || !view.Ready[slot+1] || view.Offsets[slot+1]<view.Offsets[slot]){valid=false;break;}
+    if(node==null || next==null || ReadQuality(work.Action,node)>ReadQuality(work.Action,chosen) || node.m_groupObject!=chosen.m_groupObject || !SegmentAllowed(work.Action,node) || (node.m_typeMask&work.Action.m_requiredMask)!=work.Action.m_requiredMask || !Allowed(work.Bans,node,next) || slot+1>=view.Ready.Length || !view.Ready[slot] || !view.Ready[slot+1] || view.Offsets[slot+1]<view.Offsets[slot]){valid=false;break;}
     bool linked=false;if(node.m_connectedTo!=null)for(int j=0;j<node.m_connectedTo.Length;j++)if(node.m_connectedTo[j]==next && node.GetConnectionLengthTo(j)==0){linked=true;break;}
     if(!linked){valid=false;break;}extraZones|=1<<(line.GetZone(slot)&31);
    }
@@ -921,11 +927,59 @@ public static partial class CIM2ArrivalMargin {
  }
  // Production batches retain their private frontier, without repeating a
  // graph traversal or spending another user search-budget slot.
- static bool TimedSlice(TransitJob job){
+ public static bool PinTimedSlice(TransitJob job){
   var work=job.TimedWork as TimedSearchWork;
-  if(work==null){job.Searches++;work=StartTimedSearchWithWalk(job.WalkHandle,job.Action,job.Current,CorrectedMaxLines(),job.Gap,job.Buffer);job.TimedWork=work;if(work==null)return true;}
-  if(!StepTimedSearch(work,TimedSlicePops))return false;
+  if(work==null || job.PartialWalk || work.TopologyBuild!=null || Stale(job) || IsCancelled(job) ||
+     CIM2WalkTiming.InspectStatus(work.WalkHandle,job.State)!=1)return false;
+  if(work.PotentialStarted || work.Finished)return true;
+  // A worker may traverse a published index but never build or publish one.
+  var topology=CachedTopology;var manager=work.State.m_transportManager;
+  if(topology==null || topology.State!=work.State || manager==null || topology.First!=manager.m_firstLine || !SameWalkLayout(work,topology))return false;
+  work.ParallelTopology=topology;return true;
+ }
+ // The simulation patch changes only the cap. Both executors retain the same
+ // 256-pop cancellation points, save barriers and walk-handle checks.
+ static int TimedBatchLimit(){return 1;}
+ public static bool ComputeTimedSlice(TransitJob job){
+  var work=(TimedSearchWork)job.TimedWork;
+  int remaining=TimedBatchLimit();
+  long start=0;
+  while(!StepTimedSearch(work,TimedSlicePops)){
+   if(--remaining<=0 || work.Cancelled || IsCancelled(job) || ActiveTransitSaves!=0 ||
+      Draining!=0 || CandidateChanged(job) || Stale(job) || job.PartialWalk ||
+      work.ProxyFrame!=job.State.m_frameTimeSpan || work.ProxyCitizenSpeed!=job.State.m_citizenSpeed ||
+      CIM2WalkTiming.InspectStatus(work.WalkHandle,job.State)!=1)return false;
+   long now=System.Diagnostics.Stopwatch.GetTimestamp();
+   if(start==0)start=now;
+   else if(now-start>=System.Diagnostics.Stopwatch.Frequency/250)return false;
+  }
+  return true;
+ }
+ static TimedSearchWork PrepareTimedSlice(TransitJob job){
+  var work=job.TimedWork as TimedSearchWork;
+  if(work!=null)return work;
+  // Begin only on the first timed attempt. A retry cannot re-enable a
+  // filter discarded by a non-station quality read earlier in this search.
+  if(job.Searches==0 && job.QualityReads==null)job.QualityReads=new int[QualityWords];
+  job.Searches++;
+  long retryOrigin=job.TimedRetryOrigin;job.TimedRetryOrigin=-1;
+  work=StartTimedSearchWithWalkAt(job.WalkHandle,job.Action,job.Current,CorrectedMaxLines(),job.Gap,job.Buffer,retryOrigin);
+  if(work!=null)job.AttemptOrigin=work.Origin;
+  job.TimedWork=work;return work;
+ }
+ static int DispatchTimedSlice(TransitJob job){
+  if(PrepareTimedSlice(job)==null)return 1;
+  if(QueueTimedSlice(job,job.Layer))return 2;
+  return TimedSlice(job)?1:0;
+ }
+ static bool TimedSlice(TransitJob job){
+  var work=PrepareTimedSlice(job);
+  if(work==null)return true;
+  if(!ComputeTimedSlice(job))return false;
+  FinishTimedSlice(job,work);return true;
+ }
+ static void FinishTimedSlice(TransitJob job,TimedSearchWork work){
   job.TimedBudgetIncomplete|=work.BudgetIncomplete;
-  FinishTimedSearch(work);job.TimedWork=null;ReturnTimedWork(work);return true;
+  FinishTimedSearch(work);job.TimedWork=null;ReturnTimedWork(work);
  }
 }

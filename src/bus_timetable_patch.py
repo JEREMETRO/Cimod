@@ -35,6 +35,24 @@ LEGACY_TARGETS=(('TimetableDialog','CreateInstance',2),('TimetableDialog','OnOK'
 TARGETS=LEGACY_TARGETS+(('LineTool','LateUpdate',0),)
 PATH_OWNER='PathManager/PathFindAction'
 PRE_DEPOT_DISPLAY_CONTRACTS = {
+    # Walking candidate 7770256 preceding cross-mode timetable copies.
+    '<PrivateImplementationDetails>{CA19D1E9-68F3-4362-9ADB-DDDDD54EFE5C}':
+        '9bedaa650990a4e0fda341b723b1743b28c3568115d3f2247db1274559703ca7',
+    # Distance candidate f27616a before the loop reservation order check.
+    '<PrivateImplementationDetails>{129E87EB-3020-40B9-9C1E-6A2F043DE028}':
+        'd63d832bc96cc39cf80a467fb42baad204d29a2445ed532f6de66efaf00677f5',
+    # Distance candidate a254451 preceding the directional shift buttons.
+    '<PrivateImplementationDetails>{2316E589-B18F-4440-AA7F-2F343409B040}':
+        '79b1f72b6ec82796ea7e8c0fe0755476b23aefd2d2e4abf6e7cfd32f41fff219',
+    # Distance candidate 4bc9c37 with the verified preview and lazy row installation.
+    '<PrivateImplementationDetails>{1EFA55DA-5824-47E2-A503-85644406B209}':
+        '2693b7607fdfcf854fe3f6c75262a63db003874ae12593619a25cb799060809c',
+    # Indexed 0.3.6 candidate before temporary line preview repair.
+    '<PrivateImplementationDetails>{FEF57E3D-D26E-4D8D-B251-6466C39DE6E6}':
+        '01aa82b85485f309d98052939849379b62c26c1c0991e83c228079d42cd6522a',
+    # Original 0.3.6 display and dispatch before the indexed plan registry.
+    '<PrivateImplementationDetails>{89F2CC76-A28B-4FBB-9FFF-5C655303F148}':
+        '05311663c83d92d38ca9eac9cdb23ad6959aba8abdfddf2886b1e05522a9e01d',
     '<PrivateImplementationDetails>{227DBF1E-63E5-439F-95A8-7CE4A04BC81D}':
         '4d9813a579e03fcccacf8d844c5ded6f0971a84d2af5e94c828a387b38a03146',
     # Localized 0.3.6 candidate before the logical viewport correction.
@@ -162,7 +180,7 @@ def _install_hooks(module,helpers):
         install_path_filters(path,helpers[PREFIX+'BusNativeRouting'])
     install_onboard_filter(targets['CitizenData.TickTransport'],helpers[PREFIX+'BusNativeRouting'])
     from bus_native_spawning import install_depot_transitions
-    install_depot_transitions(targets, _member(helpers,'BusGameAdapter','NormalizeBusMain'),
+    install_depot_transitions(targets, _member(helpers,'BusGameAdapter','RestorePreviewMain'),
         _member(helpers,'BusDualDispatch','NeedsTerminalAlight'))
     info=targets['InfoTool.OnGUI'];native=info.Body.Instructions[0]
     _prepend(info,[I.Create(O.Call,_member(helpers,'BusTimetableWindow','BlocksMapSelection')),
@@ -187,8 +205,8 @@ def _install_hooks(module,helpers):
     copy=targets['TimetableDialog.OnCopyTimetable'];native=copy.Body.Instructions[0]
     _prepend(copy,[I.Create(O.Ldarg_0),I.Create(O.Call,_member(helpers,'BusGameAdapter','CanCopyLegacyTable')),I.Create(O.Brtrue,native),I.Create(O.Ret)])
     spawn=targets['LineData.TickVehicleSpawning'];native=spawn.Body.Instructions[0]
-    # Preserve native timing, equipment checks and depot selection. Only exclude
-    # a continuation candidate whose physical remaining distance predicts a fault.
+    # Keep native timing, equipment checks and depot selection. Predict faults
+    # during candidate selection and check platform priority once on acceptance.
     from Mono.Cecil import ArrayType
     from Mono.Cecil.Cil import VariableDefinition
     matches=[i for i in spawn.Body.Instructions
@@ -205,6 +223,29 @@ def _install_hooks(module,helpers):
                I.Create(O.Ldloca,distances),I.Create(O.Call,_member(helpers,'BusVehicleCondition','AllowsContinuation')),
                I.Create(O.Brfalse,gate.Operand)):
         spawn.Body.GetILProcessor().InsertBefore(accept,op)
+    # The final ETA rejection goes to the native depot lead-time check. Reuse
+    # that branch without claiming this slot or changing the pending timetable.
+    reservations=[i for i in spawn.Body.Instructions if i.OpCode==O.Stfld and
+                  str(i.Operand)=='System.Int64 LineData/Vehicle::m_nextDeparture' and
+                  i.Previous.OpCode==O.Ldfld and str(i.Previous.Operand)=='System.Int64 LineData::m_nextDeparture']
+    if len(reservations)!=1:
+        raise ValueError('Unknown native loop reservation write')
+    claim=reservations[0].Previous.Previous.Previous
+    window=claim.Previous
+    if not (claim.OpCode in (O.Ldloc,O.Ldloc_S) and claim.Operand==spawn.Body.Variables[13] and
+            claim.Next.OpCode==O.Ldarg_0 and window.OpCode in (O.Bge,O.Bge_S) and
+            window.Operand.OpCode==O.Ldarg_0 and str(window.Operand.Next.Operand)=='System.Int64 LineData::m_nextDeparture'):
+        raise ValueError('Unknown native loop reservation fallback')
+    arrivals=[i for i in spawn.Body.Instructions if i.OpCode in (O.Ldloc,O.Ldloc_S) and
+              i.Operand==spawn.Body.Variables[17] and i.Next.OpCode==O.Sub and
+              str(i.Previous.Operand)=='System.Int64 LineData::m_nextDeparture']
+    if len(arrivals)!=1 or str(arrivals[0].Operand.VariableType)!='System.Int64':
+        raise ValueError('Unknown native loop arrival estimate')
+    for op in (I.Create(O.Ldarg_0),I.Create(O.Ldloc,claim.Operand),
+               I.Create(O.Ldloc,spawn.Body.Variables[9]),I.Create(O.Ldloc,spawn.Body.Variables[10]),
+               I.Create(O.Ldloc,arrivals[0].Operand),I.Create(O.Ldloc,distances),
+               I.Create(O.Call,_member(helpers,'BusDualDispatch','CanReserveLoop')),I.Create(O.Brfalse,window.Operand)):
+        spawn.Body.GetILProcessor().InsertBefore(claim,op)
     _prepend(spawn,[I.Create(O.Ldarg_0),I.Create(O.Call,_member(helpers,'BusGameAdapter','EnsureRegistered')),
         I.Create(O.Ldarg_0),I.Create(O.Call,_member(helpers,'BusDualDispatch','TryTickSpawning')),I.Create(O.Brfalse,native),I.Create(O.Ret)])
     # Hook the stable empty-stack transition after native unloading, before advance.
@@ -425,7 +466,7 @@ def _method_contract(method):
 
 
 def _verify_peers(module, *, allow_previous_access=False):
-    from simulation_optimization import HELPERS as SIMULATION_HELPERS
+    from simulation_optimization import OWNERS as SIMULATION_HELPERS
     if any(module.GetType(name) is not None for name in SIMULATION_HELPERS):
         # Existing peer inspectors read the original simulation entry points.
         # Normalize a disposable copy using the simulation component's own full
@@ -512,6 +553,24 @@ def inspect_version(module):
             raise RuntimeError('Incomplete bus timetable component')
         return None
     if PREFIX+'Calendar' not in types:raise RuntimeError('Incomplete bus timetable runtime')
+    # Walking fences wrap StopsUpdated even without the vehicle recovery hook.
+    # Check the outer proof before comparing timetable bodies on the copy.
+    from simulation_optimization import WALK_ONLY, RECOVERY, remove
+    if WALK_ONLY in types or RECOVERY in types:
+        from System.IO import MemoryStream
+        from Mono.Cecil import AssemblyDefinition
+        stream=MemoryStream()
+        copy=None
+        try:
+            module.Write(stream)
+            stream.Position=0
+            copy=AssemblyDefinition.ReadAssembly(stream)
+            if not remove(copy.MainModule) or any(copy.MainModule.GetType(n) is not None for n in (WALK_ONLY, RECOVERY)):
+                raise RuntimeError('Incomplete simulation or walk preparation peer')
+            return inspect_version(copy.MainModule)
+        finally:
+            if copy is not None:copy.Dispose()
+            stream.Dispose()
     current_holder=any(name in types for name in OWNED if name.startswith('<PrivateImplementationDetails>'))
     previous_display=any(name in types for name in PRE_DEPOT_DISPLAY_CONTRACTS)
     legacy=not (current_holder or previous_display)
@@ -590,6 +649,18 @@ def apply(module,enabled):
     if type(enabled) is not bool:raise ValueError('Bus timetable enabled must be boolean')
     version = inspect_version(module)
     if version == 'current' and enabled or version is None and not enabled:return False
+    # Direct editor calls can also see a verified outer installation. Remove
+    # it first so a timetable restore cannot overwrite StopsUpdated's fence.
+    from simulation_optimization import (OWNERS, WALK_ONLY, remove, install,
+                                          install_walk_preparation)
+    if any(module.GetType(name) is not None for name in OWNERS):
+        restore = install_walk_preparation if module.GetType(WALK_ONLY) is not None else install
+        if not remove(module):
+            raise RuntimeError('Missing simulation or walk preparation proof')
+        changed = apply(module,enabled)
+        if not restore(module):
+            raise RuntimeError('Could not restore timetable peer')
+        return changed
     if version is not None:_remove(module,legacy=version=='0.3.4')
     if enabled:
         from bus_hook_signatures import NATIVE,PATH_NATIVE
@@ -597,7 +668,7 @@ def apply(module,enabled):
         # The released 0.3.5 DLL used the previous Access 4 helper. Upgrade it
         # with the validated timetable hooks detached, then require the current
         # routing and native hook contracts before installing the new timetable.
-        if module.GetType('CIM2ArrivalMargin') is not None and routing_runtime_version(module) == 'access-v4-cohort':
+        if module.GetType('CIM2ArrivalMargin') is not None and routing_runtime_version(module) in ('access-v4-cohort','pre-candidate-refresh','pre-quality'):
             refresh_routing_runtime(module)
         _verify_peers(module)
         current={key:_method_contract(m) for key,m in _targets(module).items()}

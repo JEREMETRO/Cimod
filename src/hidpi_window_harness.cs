@@ -21,7 +21,19 @@ public static partial class CIM2HiDpiV1 {
  static bool WindowRead(IntPtr window,out int ox,out int oy,out int ow,out int oh,out int cw,out int ch,out int l,out int t,out int r,out int b,out int ml,out int mt,out int mr,out int mb){ox=iconic?-32000:x;oy=iconic?-32000:y;ow=w;oh=h;l=0;t=0;r=workW;b=workH;ml=0;mt=0;mr=2880;mb=1920;bool popup=(style&0x00c00000)==0;cw=w-(popup?0:frameW);ch=h-(popup?0:frameH);return reads;}
  static bool WindowStyleRead(IntPtr window,out int value){value=style;return reads;}
  static bool WindowStyleWrite(IntPtr window,int value){style=value;return reads;}
- static bool WindowPosition(IntPtr window,int px,int py,int pw,int ph){if(!reads)return false;x=px;y=py;w=pw;h=ph;positions++;return true;}
+ internal static int TestExtraW,TestExtraH;
+ internal static bool TestFollow;
+ internal static int TestMoves;
+ static bool WindowMove(IntPtr window,int px,int py){
+  if(!reads)return false;
+  x=px;y=py;TestMoves++;return true;
+ }
+ static bool WindowPosition(IntPtr window,int px,int py,int pw,int ph){
+  if(!reads)return false;
+  x=px;y=py;w=pw+(pw==workW?TestExtraW:0);h=ph+(ph==workH?TestExtraH:0);
+  if(TestFollow && !TestPopup()){UnityEngine.Screen.width=w-frameW;UnityEngine.Screen.height=h-frameH;}
+  positions++;return true;
+ }
  // Model the observed old player: SetResolution can leave OUTER=request,
  // and completing a windowed request overwrites a previously applied popup.
  internal static void TestUnityNative(int rw,int rh){style=0x14ca0000;w=rw;h=rh;}

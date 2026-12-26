@@ -24,9 +24,223 @@ internal static class BusTimetableNativeUiHarness
         }
     }
 
+    private static void CheckNarrowPreviewAndDirectionCopy()
+    {
+        int width, slots;
+        var empty = new Departure[0];
+        var dense = Calendar.ExpandDay(new DaySchedule(Direction.Down, 1,
+            new[] { new ServicePeriod(480, 539, 2) }));
+        Check(BusTimetablePreview.PreviewLayout(403, 28, dense, dense, out width, out slots)
+            && slots == 10 && width + 20 <= 403, "A wrapping minute preview needs one wide column.");
+        Check(BusTimetablePreview.PreviewLayout(403, 44, dense, dense, out width, out slots)
+            && slots == 6, "Dense seconds must use six slots in a narrow preview.");
+        foreach (int token in new[] { 28, 44 })
+        {
+            int threshold = 30 + 2 * (76 + 5 * token);
+            for (int n = 1; n <= 5; n++)
+            {
+                int available = 30 + 2 * (76 + n * token);
+                long second = token == 44 ? 11 * TimeSpan.TicksPerSecond : 0;
+                var periods = new System.Collections.Generic.List<ServicePeriod>();
+                foreach (int hour in new[] { 0, 1, 8, 23, 24, 25 })
+                    for (int i = 0; i < n; i++)
+                        periods.Add(ServicePeriod.Single((hour * 60 + i * 5) * Calendar.TicksPerMinute + second));
+                var exact = Calendar.ExpandDay(new DaySchedule(Direction.Down, 1, periods));
+                Check(!BusTimetablePreview.PreviewLayout(available, token, exact, exact, out width, out slots)
+                    && slots == n, "Sparse hours on both sides must fit, including midnight and next midnight.");
+                Check(!BusTimetablePreview.PreviewLayout(available, token, empty, empty, out width, out slots),
+                    "An empty day should use both sides.");
+                periods.Add(ServicePeriod.Single(25 * TimeSpan.TicksPerHour + 59 * Calendar.TicksPerMinute + second));
+                var over = Calendar.ExpandDay(new DaySchedule(Direction.Up, 1, periods));
+                Check(BusTimetablePreview.PreviewLayout(available, token, empty, over, out width, out slots) == (n < 5)
+                    && BusTimetablePreview.PreviewLayout(available, token, over, exact, out width, out slots) == (n < 5),
+                    "One overflowing hour on either side should toggle only below five slots.");
+            }
+            Check(BusTimetablePreview.PreviewLayout(threshold - 1, token, dense, dense, out width, out slots),
+                "At four slots a dense timetable needs the switch.");
+            Check(!BusTimetablePreview.PreviewLayout(threshold, token, dense, dense, out width, out slots)
+                && slots == 5, "Both directions must remain visible at five slots.");
+            Check(!BusTimetablePreview.PreviewLayout(2000, token, dense, null, out width, out slots)
+                && slots == 25, "The loop preview must retain its original limits.");
+        }
+        Check(!BusTimetablePreview.PreviewLayout(678, 28, dense, dense, out width, out slots)
+            && slots == 8, "4K/175% should show both sides.");
+        var binding = new BusTimetableBinding { DualDispatch = true, LineNumber = "123X",
+            CopySourceNames = new[] { "First", "Last" }, CopySourceNumbers = new[] { "903", "907" } };
+        foreach (bool preset in new[] { false, true })
+        {
+            binding.EditingTemplate = preset;
+            string[] labels = BusTimetableWindow.CopyLabels(binding);
+            Check(labels.Length == 8 && labels[4] == "上行时刻表" && labels[5] == "下行时刻表"
+                && labels[6] == "First" && labels[7] == "Last", "Copy menu ordering changed.");
+            Check(BusTimetableSearchMenu.Filter("123X", false, labels, binding).Length == 6
+                && BusTimetableSearchMenu.Filter("907", false, labels, binding)[0] == 7
+                && BusTimetableSearchMenu.Filter("上行", false, labels, binding)[0] == 4,
+                "A directional copy entry displaced a route search result.");
+        }
+        binding.CopySourceNames = null;
+        binding.DualDispatch = false;
+        Check(BusTimetableWindow.CopyLabels(binding).Length == 4,
+            "Loop presets need date copies without direction copies.");
+        binding.DualDispatch = true;
+        TimetableText.TestEnglish = true;
+        try { Check(BusTimetableWindow.CopyLabels(binding)[4] == "Inbound timetable", "Missing English copy caption."); }
+        finally { TimetableText.TestEnglish = false; }
+
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;
+        var type = typeof(BusTimetableWindow);
+        var down = new ServicePeriod[7][];
+        var up = new ServicePeriod[7][];
+        for (int d = 0; d < 7; ++d)
+        {
+            long start = (370 + d) * Calendar.TicksPerMinute + 15 * TimeSpan.TicksPerSecond;
+            down[d] = new[] { ServicePeriod.Exact(start, start, 1, 2, 0) };
+            up[d] = new[] { ServicePeriod.Exact(start + 10 * Calendar.TicksPerMinute,
+                start + 10 * Calendar.TicksPerMinute, 1, 3, 0) };
+        }
+        up[2] = new ServicePeriod[0];
+        up[3] = new[] { new ServicePeriod(1400, 1460, 15, 1, 0) };
+        var pages = (Array)type.GetMethod("CreatePages", flags).Invoke(null, new object[] { down, up });
+        var copy = type.GetMethod("CopyOwnDirection", flags);
+        var read = type.GetMethod("ReadDay", flags);
+        int[] dayGroup = { 3, 0, 0, 0, 0, 1, 2 };
+        foreach (Direction source in new[] { Direction.Up, Direction.Down })
+        for (int g = 0; g < 4; g++)
+        {
+            Direction target = source == Direction.Up ? Direction.Down : Direction.Up;
+            var changed = (Array)copy.Invoke(null, new object[] { pages, source, g });
+            for (int side = 0; side < 2; side++)
+                for (int k = 0; k < 4; k++)
+                    Check(Object.ReferenceEquals(pages.GetValue(side,k), changed.GetValue(side,k)) ==
+                        (side != (int)target || k != g), "Copy touched another page or shared its editable rows.");
+            for (int d = 0; d < 7; d++)
+            {
+                Direction expected = dayGroup[d] == g ? source : target;
+                var original = (DaySchedule)read.Invoke(null, new object[] { pages, expected, d });
+                var updated = (DaySchedule)read.Invoke(null, new object[] { changed, target, d });
+                Check(original.Periods.Length == updated.Periods.Length, "Weekday exceptions were flattened.");
+                for (int i = 0; i < original.Periods.Length; i++)
+                {
+                    ServicePeriod a = original.Periods[i], b = updated.Periods[i];
+                    Check(a.StartTicks == b.StartTicks && a.EndTicks == b.EndTicks &&
+                        a.IntervalMinutes == b.IntervalMinutes && a.PreferSize == b.PreferSize,
+                        "Direction copy lost original day, seconds, interval or vehicle.");
+                }
+            }
+        }
+    }
+
+    private static void CheckDirectionShift()
+    {
+        const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+        const BindingFlags Static = BindingFlags.NonPublic | BindingFlags.Static;
+        const long minute = Calendar.TicksPerMinute;
+        const long second = TimeSpan.TicksPerSecond;
+        var type = typeof(BusTimetableWindow);
+        var create = type.GetMethod("CreatePages", Static);
+        var shift = type.GetMethod("ShiftGroup", Static);
+        var read = type.GetMethod("ReadDay", Static);
+        var down = new ServicePeriod[7][];
+        var up = new ServicePeriod[7][];
+        for (int day = 0; day < 7; day++)
+        {
+            long t = (420 + day) * minute + 37 * second + 931;
+            down[day] = new[] {
+                ServicePeriod.Exact(t, t + 60 * minute, 10, 4, 9102u),
+                ServicePeriod.Exact(t + 60 * minute, t + 90 * minute, 0, 1, 0),
+                ServicePeriod.Exact(t + 90 * minute, t + 100 * minute, ServicePeriod.FirstAndLast, 2, 0),
+                ServicePeriod.Single(t + 224 * minute),
+                ServicePeriod.Exact(1420 * minute + second, 1510 * minute + second, 15, 3, 0) };
+            up[day] = Calendar.CreateOperatingDefaults(day);
+        }
+        down[2] = new ServicePeriod[0];
+        var raw = new[] { new LegacyDeparture(361 * minute + 17 * second, 2, 0, 0),
+            new LegacyDeparture(379 * minute + 34 * second, 2, 0, 1) };
+        down[3] = new[] { ServicePeriod.Imported(360, 380, 5, raw).WithHeadwaySource(raw) };
+        var pages = (Array)create.Invoke(null, new object[] { down, up });
+        int[] groups = { 3, 0, 0, 0, 0, 1, 2 };
+        for (int side = 0; side < 2; side++)
+        for (int group = 0; group < 4; group++)
+        foreach (int sign in new[] { -1, 1 })
+        {
+            var original = pages.GetValue(side, group);
+            original.GetType().GetField("Selected", Hidden).SetValue(original, 0);
+            var updated = (Array)shift.Invoke(null, new object[] { pages, (Direction)side, group, sign });
+            var shifted = updated.GetValue(side, group);
+            Check((int)shifted.GetType().GetField("Selected", Hidden).GetValue(shifted) == 0,
+                "Shifting reset the selected row.");
+            var undone = (Array)shift.Invoke(null, new object[] { updated, (Direction)side, group, -sign });
+            for (int d = 0; d < 2; d++)
+            for (int day = 0; day < 7; day++)
+            {
+                bool moved = d == side && group == groups[day];
+                Check(Object.ReferenceEquals(pages.GetValue(d, groups[day]), updated.GetValue(d, groups[day])) != moved,
+                    "The other direction or date group was changed.");
+                var before = (DaySchedule)read.Invoke(null, new object[] { pages, (Direction)d, day });
+                var after = (DaySchedule)read.Invoke(null, new object[] { updated, (Direction)d, day });
+                var back = (DaySchedule)read.Invoke(null, new object[] { undone, (Direction)d, day });
+                var a = Calendar.ExpandDay(before);
+                var b = Calendar.ExpandDay(after);
+                var c = Calendar.ExpandDay(back);
+                Check(a.Length == b.Length && a.Length == c.Length && before.PeriodCount == after.PeriodCount,
+                    "A shift changed trip counts or filled an empty weekday.");
+                for (int i = 0; i < a.Length; i++)
+                    Check(b[i].Ticks == a[i].Ticks + (moved ? sign * minute : 0) && a[i].Ticks == c[i].Ticks
+                        && a[i].PreferSize == b[i].PreferSize && a[i].TrainConfiguration == b[i].TrainConfiguration
+                        && a[i].LegacyTableIndex == b[i].LegacyTableIndex, "A shifted departure lost time or vehicle data.");
+                for (int i = 0; i < before.PeriodCount; i++)
+                {
+                    var p = before.PeriodAt(i);
+                    var q = after.PeriodAt(i);
+                    Check(p.IntervalMinutes == q.IntervalMinutes && p.StartTicks == back.PeriodAt(i).StartTicks &&
+                        p.EndTicks == back.PeriodAt(i).EndTicks, "Headway or bounds did not survive an inverse shift.");
+                    if (p.HeadwaySourceRows != null)
+                        Check(q.HeadwaySourceRows[0].Ticks == p.HeadwaySourceRows[0].Ticks + (moved ? sign * minute : 0),
+                            "Imported headway source was not moved with the displayed departures.");
+                }
+            }
+        }
+        // A later weekday at the boundary must reject the entire operation.
+        foreach (int sign in new[] { -1, 1 })
+        {
+            down[4] = new[] { ServicePeriod.Single(sign < 0 ? 0 : 1800 * minute) };
+            pages = (Array)create.Invoke(null, new object[] { down, up });
+            var before = (DaySchedule)read.Invoke(null, new object[] { pages, Direction.Down, 1 });
+            try
+            {
+                shift.Invoke(null, new object[] { pages, Direction.Down, 0, sign });
+                throw new InvalidOperationException("Out-of-range group shift was accepted.");
+            }
+            catch (TargetInvocationException error)
+            {
+                Check(error.InnerException is ArgumentException && error.InnerException.Message.Contains("06:00"),
+                    "Missing shift limit warning.");
+            }
+            var after = (DaySchedule)read.Invoke(null, new object[] { pages, Direction.Down, 1 });
+            Check(before.PeriodAt(0).StartTicks == after.PeriodAt(0).StartTicks, "Rejected shift partially applied.");
+        }
+        // Midnight shared with an untouched next day must not add or lose a trip.
+        down[4] = new ServicePeriod[0];
+        down[5] = new[] { new ServicePeriod(1400, 1440, 10) };
+        down[6] = new[] { new ServicePeriod(0, 60, 10) };
+        pages = (Array)create.Invoke(null, new object[] { down, up });
+        try
+        {
+            shift.Invoke(null, new object[] { pages, Direction.Down, 1, -1 });
+            throw new InvalidOperationException("Shared end silently added a trip.");
+        }
+        catch (TargetInvocationException error)
+        {
+            Check(error.InnerException is ArgumentException && error.InnerException.Message.Contains("班次"),
+                "Shared end warning missing.");
+        }
+    }
+
     private static void Run()
     {
         TimetableText.TestEnglish = false;
+        CheckNarrowPreviewAndDirectionCopy();
+        CheckDirectionShift();
         float[] centers = BusTimetableWindow.FooterCenters();
         float dropdown = BusTimetableWindow.FooterDropdownWidth / 2f;
         Check(centers.Length == 5 && centers[0] - dropdown == -384 && centers[4] + 65 == 384
@@ -59,6 +273,22 @@ internal static class BusTimetableNativeUiHarness
         foreach (string query in new[] { "103N", "5003", "公交2路", "无轨102", "202", "201P", "１０３ｎ" })
             Check(BusTimetableSearchMenu.Filter(query, false, choices, search).Length == 1, "Line search failed: " + query);
         Check(BusTimetableSearchMenu.Filter("5001", false, choices, search).Length == 4, "Current line search must offer its four day groups.");
+        var sameNumber = new BusTimetableBinding {
+            DualDispatch = true, LineName = "公交 线路 1", LineNumber = "1 公交1 5001",
+            CopySourceNames = new[] { "有轨电车 线路 1", "有轨电车 线路 11", "公交 线路 2" },
+            CopySourceNumbers = new[] { "1 有轨1 6800", "11 有轨11 6951", "2 公交2 7310" }
+        };
+        string[] mixedLabels = BusTimetableWindow.CopyLabels(sameNumber);
+        foreach (string key in new[] { "1", "１路" })
+        {
+            int[] matches = BusTimetableSearchMenu.Filter(key, false, mixedLabels, sameNumber);
+            Check(matches.Length == 7 && matches[0] == 0 && matches[5] == 5 && matches[6] == 6,
+                "A matching line on another mode was hidden by the current route number.");
+        }
+        int[] tramOnly = BusTimetableSearchMenu.Filter("有轨电车1路", false, mixedLabels, sameNumber);
+        Check(tramOnly.Length > 0 && tramOnly[0] == 6, "Mode-qualified route search failed.");
+        Check(BusTimetableSearchMenu.Filter("公交1", false, mixedLabels, sameNumber).Length == 6,
+            "The local route alias must still find its own day groups and directions.");
         Check(BusTimetableSearchMenu.Filter("不存在的编号9999", false, choices, search).Length == 0,
             "Unknown route queries must produce an empty result.");
         Check(BusTimetableSearchMenu.Filter("客流", true, new[] { "均衡", "大客流", "+ 创建时刻表" }, search)[0] == 1,

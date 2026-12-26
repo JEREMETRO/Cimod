@@ -1,7 +1,7 @@
-"""Exact integer core transform shared by the two private worker kernels."""
+"""Exact integer core transform for the native serial search kernel."""
 from Mono.Cecil import MethodDefinition,MethodAttributes,ParameterDefinition
 from Mono.Cecil.Cil import Instruction as I,OpCodes as O,MethodBody,VariableDefinition,ExceptionHandler,OperandType
-from System import Int32,Int64,SByte,Single,Double
+from System import Array,Int32,Int64,SByte,Single,Double
 def clone_method(t,old,name):
  new=MethodDefinition(name,MethodAttributes.Private|MethodAttributes.HideBySig,old.ReturnType)
  for p in old.Parameters:new.Parameters.Add(ParameterDefinition(p.Name,p.Attributes,p.ParameterType))
@@ -13,6 +13,7 @@ def clone_method(t,old,name):
  for x,y in mapping.items():
   p=x.Operand
   if isinstance(p,I):y.Operand=mapping[p]
+  elif isinstance(p,Array[I]):y.Operand=Array[I]([mapping[target] for target in p])
   elif isinstance(p,VariableDefinition):y.Operand=new.Body.Variables[p.Index]
   elif isinstance(p,ParameterDefinition):y.Operand=new.Parameters[p.Index]
   elif x.OpCode.OperandType==OperandType.InlineI:y.Operand=Int32(p)

@@ -164,7 +164,13 @@ def routing_runtime_version(module):
     from arrival_legacy_access_v3 import UPGRADE_MEMBERS as old_access_v3
     from arrival_legacy_access_v4 import UPGRADE_MEMBERS as old_access_v4
     from arrival_legacy_033 import UPGRADE_MEMBERS as old033
-    for version, delta in (('current', UPGRADE_MEMBERS), ('0.3.3',old033), ('access-v4',old_access_v4), ('access-v3',old_access_v3), ('0.3.2', old032), ('selection',dict(old029, **SELECTION_MEMBERS)), ('boarding', boarding), ('0.2.9', old029), ('0.2.8', old028)):
+    from arrival_legacy_036 import UPGRADE_MEMBERS as old036
+    from arrival_legacy_serial import UPGRADE_MEMBERS as serial
+    from arrival_legacy_pre_candidate_refresh import UPGRADE_MEMBERS as pre_candidate
+    from arrival_legacy_pre_partial_station import UPGRADE_MEMBERS as pre_partial_station
+    from arrival_legacy_pre_shared_transfer import UPGRADE_MEMBERS as pre_shared_transfer
+    from arrival_legacy_quality import UPGRADE_MEMBERS as pre_quality
+    for version, delta in (('current', UPGRADE_MEMBERS), ('pre-quality',pre_quality), ('pre-shared-transfer',pre_shared_transfer), ('pre-partial-station',pre_partial_station), ('pre-candidate-refresh',pre_candidate), ('serial-nsf',serial), ('0.3.6',old036), ('0.3.3',old033), ('access-v4',old_access_v4), ('access-v3',old_access_v3), ('0.3.2', old032), ('selection',dict(old029, **SELECTION_MEMBERS)), ('boarding', boarding), ('0.2.9', old029), ('0.2.8', old028)):
         projected = dict(rows)
         for key, (old, new) in delta.items():
             if projected.get(key) != new:
@@ -177,21 +183,38 @@ def routing_runtime_version(module):
             if _contract_hash(projected) in _RELEASED_ROUTING:
                 if version != '0.2.8':
                     _validate_transit_taste(module)
-                if version in ('current', '0.3.3', '0.3.2', 'access-v3', 'access-v4') and any(m.Name=='InspectTimedChoicesV2' for m in module.GetType('CIM2ArrivalMargin').Methods):
+                if version in ('current', 'pre-quality', 'pre-shared-transfer', 'pre-partial-station', 'pre-candidate-refresh', 'serial-nsf', '0.3.6', '0.3.3', '0.3.2', 'access-v3', 'access-v4') and any(m.Name=='InspectTimedChoicesV2' for m in module.GetType('CIM2ArrivalMargin').Methods):
                     from walk_timing_patch import validate_walk_timing, walk_contract
                     validate_walk_timing(module)
-                    if version in ('current','0.3.3','access-v3','access-v4') and any(m.Name == 'InspectTimedChoicesV3' for m in module.GetType('CIM2ArrivalMargin').Methods):
-                        from walk_timing_patch import ACCESS_035_SHA256, validate_access_contract
+                    if version in ('current','pre-quality', 'pre-shared-transfer', 'pre-partial-station','pre-candidate-refresh','serial-nsf','0.3.6','0.3.3','access-v3','access-v4') and any(m.Name == 'InspectTimedChoicesV3' for m in module.GetType('CIM2ArrivalMargin').Methods):
+                        from walk_timing_patch import (ACCESS_035_SHA256, ACCESS_036_SHA256, ACCESS_SERIAL_SHA256,
+                                                       ACCESS_ADAPTIVE_SHA256, ACCESS_BOUNDED_WARMUP_SHA256,
+                                                       ACCESS_ALL_NEIGHBORS_SHA256, ACCESS_BUILDING_LOAD_SHA256, ACCESS_INCREMENTAL_SHA256,
+                                                       ACCESS_BEFORE_BOUNDED_STATION_SHA256, ACCESS_BEFORE_PARTIAL_STATION_SHA256,
+                                                       ACCESS_BEFORE_NEARBY_ALIGHT_SHA256, ACCESS_BEFORE_SHARED_TRANSFER_SHA256, ACCESS_BEFORE_LOCAL_BUILDING_SHA256, ACCESS_BEFORE_BUILDING_GRACE_SHA256, ACCESS_BEFORE_LOAD_PROGRESS_SHA256, ACCESS_BEFORE_LOADING_DISPLAY_SHA256, ACCESS_BEFORE_DEMAND_EGRESS_SHA256, ACCESS_BEFORE_NATIVE_COVERAGE_SHA256, ACCESS_BEFORE_BUILDING_USER_INDEX_SHA256, ACCESS_BEFORE_LOCAL_REMOVAL_SHA256, ACCESS_BEFORE_SUCCESSIVE_REMOVAL_SHA256, ACCESS_BEFORE_REPLACEMENT_REMOVAL_SHA256, ACCESS_BEFORE_NUMERIC_NEGATIVE_PROOF_SHA256, ACCESS_BEFORE_MANAGED_OWNER_SHA256,
+                                                       ACCESS_BEFORE_SHARED_LOAD_SHA256, ACCESS_BEFORE_ACCESS_READ_SHA256, ACCESS_BEFORE_DEFAULT_WORKERS_SHA256, validate_access_contract)
                         validate_access_contract(module)
                         from walk_timing_blob import HELPER_SHA256
                         from walk_timing_legacy_access_v3 import HELPER_SHA256 as ACCESS_V3_SHA256
                         from walk_timing_legacy_access_v4 import HELPER_SHA256 as ACCESS_V4_SHA256
                         from walk_timing_legacy_access_128 import HELPER_SHA256 as ACCESS_128_SHA256
-                        expected = {'current': (HELPER_SHA256,), '0.3.3': (HELPER_SHA256, ACCESS_035_SHA256), 'access-v3': (ACCESS_V3_SHA256,),
-                                    'access-v4': (ACCESS_V4_SHA256, ACCESS_128_SHA256)}
                         from walk_timing_legacy_access_cohort import HELPER_SHA256 as ACCESS_COHORT_SHA256
+                        expected = {'current': (HELPER_SHA256,),
+                                    'pre-quality': (ACCESS_BEFORE_MANAGED_OWNER_SHA256, ACCESS_BEFORE_NUMERIC_NEGATIVE_PROOF_SHA256),
+                                    'pre-shared-transfer': (HELPER_SHA256, ACCESS_BEFORE_SHARED_TRANSFER_SHA256),
+                                    'pre-partial-station': (HELPER_SHA256, ACCESS_BEFORE_PARTIAL_STATION_SHA256, ACCESS_BEFORE_BOUNDED_STATION_SHA256),
+                                    'pre-candidate-refresh': (HELPER_SHA256, ACCESS_INCREMENTAL_SHA256,
+                                                              ACCESS_BUILDING_LOAD_SHA256, ACCESS_ALL_NEIGHBORS_SHA256),
+                                    'serial-nsf': (ACCESS_SERIAL_SHA256,), '0.3.6': (ACCESS_036_SHA256, ACCESS_035_SHA256, ACCESS_COHORT_SHA256), '0.3.3': (HELPER_SHA256, ACCESS_036_SHA256, ACCESS_035_SHA256, ACCESS_ADAPTIVE_SHA256), 'access-v3': (ACCESS_V3_SHA256,),
+                                    'access-v4': (ACCESS_V4_SHA256, ACCESS_128_SHA256)}
                         walk_hash=walk_contract(module.GetType('CIM2WalkTiming'))
-                        if version=='current' and walk_hash!=HELPER_SHA256 and walk_hash in (ACCESS_COHORT_SHA256, ACCESS_035_SHA256):
+                        if version=='current' and walk_hash!=HELPER_SHA256 and walk_hash in (
+                                ACCESS_COHORT_SHA256, ACCESS_035_SHA256, ACCESS_036_SHA256,
+                                ACCESS_ADAPTIVE_SHA256, ACCESS_BOUNDED_WARMUP_SHA256, ACCESS_ALL_NEIGHBORS_SHA256,
+                                ACCESS_BUILDING_LOAD_SHA256, ACCESS_INCREMENTAL_SHA256,
+                                ACCESS_BEFORE_BOUNDED_STATION_SHA256, ACCESS_BEFORE_PARTIAL_STATION_SHA256, ACCESS_BEFORE_NEARBY_ALIGHT_SHA256, ACCESS_BEFORE_SHARED_TRANSFER_SHA256, ACCESS_BEFORE_LOCAL_BUILDING_SHA256, ACCESS_BEFORE_BUILDING_GRACE_SHA256, ACCESS_BEFORE_LOAD_PROGRESS_SHA256, ACCESS_BEFORE_LOADING_DISPLAY_SHA256, ACCESS_BEFORE_DEMAND_EGRESS_SHA256, ACCESS_BEFORE_NATIVE_COVERAGE_SHA256, ACCESS_BEFORE_BUILDING_USER_INDEX_SHA256, ACCESS_BEFORE_LOCAL_REMOVAL_SHA256, ACCESS_BEFORE_SUCCESSIVE_REMOVAL_SHA256, ACCESS_BEFORE_REPLACEMENT_REMOVAL_SHA256, ACCESS_BEFORE_NUMERIC_NEGATIVE_PROOF_SHA256, ACCESS_BEFORE_MANAGED_OWNER_SHA256,
+                                ACCESS_BEFORE_SHARED_LOAD_SHA256, ACCESS_BEFORE_ACCESS_READ_SHA256, ACCESS_BEFORE_DEFAULT_WORKERS_SHA256):
+                            # The Arrival owner is unchanged. Refresh only the verified walking helper.
                             return 'access-v4-cohort'
                         if walk_hash not in expected[version]:
                             raise RuntimeError('首末接驳运行时与当前算路组件不匹配')
@@ -215,20 +238,43 @@ def _validate_transit_taste(module):
 
 
 def routing_runtime_needs_upgrade(module):
-    return routing_runtime_version(module) in ('legacy','0.2.7','0.2.8','0.2.9','boarding','selection','0.3.2','access-v3','access-v4','access-v4-cohort')
+    return routing_runtime_version(module) in ('legacy','0.2.7','0.2.8','0.2.9','boarding','selection','0.3.2','access-v3','access-v4','access-v4-cohort','pre-candidate-refresh','pre-quality', 'pre-shared-transfer', 'pre-partial-station','serial-nsf','0.3.6')
 
 
 def refresh_routing_runtime(module):
     """Update the known released owner in place, retaining all external hook references."""
     version=routing_runtime_version(module)
     if version=='current':return False
-    if version not in ('0.2.7','0.2.8','0.2.9','boarding','selection','0.3.2','access-v3','access-v4','access-v4-cohort'):raise RuntimeError('Expected a verified released Arrival runtime')
-    return _refresh_released_routing(module, version)
+    if version not in ('0.2.7','0.2.8','0.2.9','boarding','selection','0.3.2','0.3.3','access-v3','access-v4','access-v4-cohort','pre-candidate-refresh','pre-quality', 'pre-shared-transfer', 'pre-partial-station','serial-nsf','0.3.6'):raise RuntimeError('Expected a verified released Arrival runtime')
+    from simulation_optimization import WALK_ONLY, remove, install_walk_preparation
+    shared = module.GetType(WALK_ONLY) is not None
+    if shared and not remove(module):
+        raise RuntimeError('步行准备升级缺少原始入口')
+    changed = _refresh_released_routing(module, version)
+    _upgrade_retired_stage_peer(module)
+    if shared and not install_walk_preparation(module):
+        raise RuntimeError('步行准备入口未能恢复')
+    return changed
+
+
+def _upgrade_retired_stage_peer(module):
+    from walk_timing_blob import SOURCE_SHA256
+    from stage_transit_patch import _v9, install_stage_transit
+    if 'TransitStagePublishedWalk.cs' in SOURCE_SHA256 and _v9(module):
+        if not install_stage_transit(module) or _v9(module):
+            raise RuntimeError('Shared walking upgrade left its Stage predecessor installed')
 
 
 def _refresh_released_routing(module, version):
     if version=='access-v4-cohort':
         from walk_timing_patch import refresh_walk_timing
+        from walk_timing_blob import SOURCE_SHA256
+        if 'TransitStagePublishedWalk.cs' in SOURCE_SHA256 and module.GetType('CIM2SimulationParallel') is not None:
+            from simulation_optimization import remove_simulation_optimization, install_simulation_optimization
+            if not remove_simulation_optimization(module):raise RuntimeError('步行模拟帧更新缺少可验证的模拟证明')
+            refreshed=refresh_walk_timing(module)
+            install_simulation_optimization(module)
+            return refreshed
         return refresh_walk_timing(module)
     owner=module.GetType('CIM2ArrivalMargin')
     if any(str(m.Name).startswith('CIM2_SimOriginal_') for m in owner.Methods):
@@ -246,7 +292,19 @@ def _refresh_released_routing(module, version):
     access_v4_members = tuple(key for key,(old,new) in UPGRADE_MEMBERS.items() if old_access_v4.get(key,(old,old))[1]!=new)
     from arrival_legacy_033 import UPGRADE_MEMBERS as old033
     from033 = tuple(key for key,(old,new) in UPGRADE_MEMBERS.items() if old033.get(key,(old,old))[1]!=new)
-    members = {'0.3.3': from033, '0.2.9': UPGRADE_FROM_029, 'boarding': UPGRADE_FROM_BOARDING, 'selection': UPGRADE_FROM_SELECTION, '0.3.2': UPGRADE_FROM_032, 'access-v3': access_v3_members, 'access-v4': access_v4_members}.get(version, UPGRADE_MEMBERS)
+    from arrival_legacy_036 import UPGRADE_MEMBERS as old036
+    from arrival_legacy_serial import UPGRADE_MEMBERS as serial
+    from arrival_legacy_pre_candidate_refresh import UPGRADE_MEMBERS as pre_candidate
+    from036 = tuple(key for key,(old,new) in UPGRADE_MEMBERS.items() if old036.get(key,(old,old))[1]!=new)
+    from_serial = tuple(key for key,(old,new) in UPGRADE_MEMBERS.items() if serial.get(key,(old,old))[1]!=new)
+    from_pre_candidate = tuple(key for key,(old,new) in UPGRADE_MEMBERS.items() if pre_candidate.get(key,(old,old))[1]!=new)
+    from arrival_legacy_pre_partial_station import UPGRADE_MEMBERS as pre_partial_station
+    from_pre_partial_station = tuple(key for key,(old,new) in UPGRADE_MEMBERS.items() if pre_partial_station.get(key,(old,old))[1]!=new)
+    from arrival_legacy_pre_shared_transfer import UPGRADE_MEMBERS as pre_shared_transfer
+    from arrival_legacy_quality import UPGRADE_MEMBERS as pre_quality
+    from_pre_shared_transfer = tuple(key for key,(old,new) in UPGRADE_MEMBERS.items() if pre_shared_transfer.get(key,(old,old))[1]!=new)
+    from_pre_quality = tuple(key for key,(old,new) in UPGRADE_MEMBERS.items() if pre_quality.get(key,(old,old))[1]!=new)
+    members = {'pre-quality': from_pre_quality, 'pre-shared-transfer': from_pre_shared_transfer, 'pre-partial-station': from_pre_partial_station, 'pre-candidate-refresh': from_pre_candidate, 'serial-nsf': from_serial, '0.3.6': from036, '0.3.3': from033, '0.2.9': UPGRADE_FROM_029, 'boarding': UPGRADE_FROM_BOARDING, 'selection': UPGRADE_FROM_SELECTION, '0.3.2': UPGRADE_FROM_032, 'access-v3': access_v3_members, 'access-v4': access_v4_members}.get(version, UPGRADE_MEMBERS)
     _install_arrival_margin(module, False, 0, 0, 0, refresh=True, refresh_members=members)
     if routing_runtime_version(module)!='current':
         raise RuntimeError('Arrival runtime upgrade did not reach the current contract')
@@ -281,7 +339,8 @@ def _install_arrival_margin(module, enabled, gap, buffer, max_lines, *, refresh,
     types={str(t.FullName):t for t in walk(module.Types)}
     path=types['PathManager/PathFindAction']
     execute=next(m for m in path.Methods if str(m.Name)=='Execute')
-    from arrival_async_patch import remove_hooks, install_hooks
+    from arrival_async_patch import (remove_hooks, install_hooks, install_save_pause, install_candidate_cleanup,
+                                     install_delivered_boarding_guard)
     if not refresh:
         remove_hooks(module)
         for name in ('CIM2_TransitJob',):
@@ -313,7 +372,10 @@ def _install_arrival_margin(module, enabled, gap, buffer, max_lines, *, refresh,
                 for _ in range(5): block.append(p);p=p.Previous
                 for ins in block: il.Remove(ins)
         old=types.get('CIM2ArrivalMargin')
-        if old is not None: module.Types.Remove(old)
+        if old is not None:
+            from walk_timing_patch import detach_arrival_frame
+            detach_arrival_frame(module)
+            module.Types.Remove(old)
         for m in list(path.Methods):
             if str(m.Name)=='CIM2_ExecuteArrivalSearch':path.Methods.Remove(m)
     if any(str(getattr(i.Operand,'Name',''))=='CIM2_TransitTaste'
@@ -436,6 +498,10 @@ def _install_arrival_margin(module, enabled, gap, buffer, max_lines, *, refresh,
                         target=mapping[m]
                         target.Body=MethodBody(target)
                         body(m,target)
+            methods={str(m.Name):m for m in types['CIM2ArrivalMargin'].Methods}
+            install_save_pause(types,methods)
+            install_candidate_cleanup(types,methods)
+            install_delivered_boarding_guard(types,methods)
         finally:
             template.Dispose();stream.Dispose()
         return

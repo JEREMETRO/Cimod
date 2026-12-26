@@ -108,29 +108,38 @@ public static partial class CIM2ArrivalMargin {
   return -1;
  }
  public const int LifetimeMinutes=10;
+ const int CandidateTimer=6,WaitingCandidateTimer=5;
+ const int CandidateDeferred=0,CandidateRestarted=1,CandidateTerminal=-1;
  const int ExplicitCancel=1, DeadlineCancel=2;
  public static int SearchLimit(){return 256;}
  // Diagnostic comparison: 0 skips alternate-branch proofs, 1 completes them,
  // 2 only proves cheap disconnections; unknown connectivity always searches.
  public static int PruneMode=0;
  public class TransitJob {
-  public object WalkHandle;public bool WaitingForWalk;
+  public object WalkHandle;public bool WaitingForWalk,PartialWalk,ResumeAfterStationReach;
+  public long AttemptOrigin=-1;
   public A Action;
   public PathManager.Layer Layer;
   public GameState State;
   public CitizenData Owner;
-  public BuildingData Target;
+  public BuildingData Target,Source;
   public A.SegmentItem[] Starts,Ends;
   public long Created,Bucket;
   public bool PrepareAccessBeforeSearch;
   public long SearchDeadline=long.MaxValue;
   public int Gap,Buffer,Searches,Sets,EdgeCount,Generation,Cancelled,Completed,NativeNodes;
   public ulong Seed;
+  public ulong InitialSeed;
+  public int CandidateRoad,CandidateGraph,CandidateRetries;
+  public bool CandidateStamped;
+  public object AccessReceipt;
+  public int[] QualityReads;
   public string Outcome;
   public bool Initial=true;
   public bool ServiceEnabled;
   public int TimedPops,TimedLabels;public bool TimedLimited,TimedIndexed;
   public bool TimedBudgetIncomplete;
+  public long TimedRetryOrigin=-1;
   public object TimedWork;public int TimedSlices,TimedSlicePops,TimedHeuristicPops,TimedTopologyPops;
   public int TimedCacheChecks;public bool TimedCacheUsed,TimedCacheRejected,TimedCacheUpgraded;public uint TimedCacheScale;public ulong TimedCacheShift;
   public bool Selected;
@@ -163,8 +172,10 @@ public static partial class CIM2ArrivalMargin {
   if(r.Origins.Count==0)return -1;
   for(int count=0;count<limit && r.Queue.Count>0;count++) {
    var node=(S)r.Queue.Dequeue();if(r.Origins.ContainsKey(node))return 1;
-   if(node.m_connectedFrom==null)continue;
-   foreach(var from in node.m_connectedFrom) {
+   var owner=action.CIM2_TransitJob as TransitJob;
+   var links=owner==null || owner.WalkHandle==null?node.m_connectedFrom:CIM2WalkTiming.PlanningLinks(owner.WalkHandle,node,true);
+   if(links==null)continue;
+   foreach(var from in links) {
     if(!SegmentAllowed(action,from) || (from.m_typeMask & action.m_requiredMask)!=action.m_requiredMask ||
        !Allowed(r.Bans,from,node) || r.Seen.ContainsKey(from))continue;
     r.Seen.Add(from,true);r.Queue.Enqueue(from);
@@ -191,7 +202,68 @@ public static partial class CIM2ArrivalMargin {
  }
  static readonly object JobGate=new object();
  static readonly Hashtable ActiveJobs=new Hashtable();
- static int DataGeneration,Draining;
+ static readonly Hashtable PendingCandidateRetries=new Hashtable();
+ static int DataGeneration,CandidateGraphGeneration,Draining;
+ static volatile int pendingCandidateRetryCount;
+ sealed class CandidateRetry {
+  public GameState State;
+  public BuildingData Source,Target;
+  public ulong Seed;
+  public long Created,Deadline;
+  public int Count,Searches,Sets;
+ }
+ sealed class CandidateCapture {
+  public CitizenData Owner;
+  public A Action;
+  public CandidateRetry Retry;
+  public int Road,Graph;
+ }
+ static readonly LocalDataStoreSlot CandidateCaptureSlot=Thread.AllocateDataSlot();
+ static CandidateCapture CapturingCandidates(){return Thread.GetData(CandidateCaptureSlot) as CandidateCapture;}
+
+ static int CandidateGraph(){return Interlocked.CompareExchange(ref CandidateGraphGeneration,0,0);}
+ static void BeginCandidateCapture(CitizenData owner){
+  var input=CapturingCandidates();
+  if(input==null){input=new CandidateCapture();Thread.SetData(CandidateCaptureSlot,input);}
+  input.Owner=owner;input.Action=null;input.Retry=null;
+  input.Road=CIM2WalkTiming.WalkRoadEpoch();input.Graph=CandidateGraph();
+ }
+ public static void EndCandidateCapture(CitizenData owner){
+  var input=CapturingCandidates();
+  if(input==null || !Object.ReferenceEquals(input.Owner,owner))return;
+  input.Owner=null;input.Action=null;input.Retry=null;
+  if(pendingCandidateRetryCount!=0)TakeCandidateRetry(owner);
+ }
+ static CandidateRetry TakeCandidateRetry(CitizenData owner){
+  lock(JobGate){
+   var retry=PendingCandidateRetries[owner] as CandidateRetry;
+   PendingCandidateRetries.Remove(owner);pendingCandidateRetryCount=PendingCandidateRetries.Count;
+   return retry;
+  }
+ }
+ static void BindCandidateCapture(A action,CitizenData owner){
+  var input=CapturingCandidates();
+  if(input==null || !Object.ReferenceEquals(input.Owner,owner))return;
+  input.Action=action;
+  input.Retry=pendingCandidateRetryCount==0?null:TakeCandidateRetry(owner);
+  var retry=input.Retry;
+  if(retry==null)return;
+  if(Object.ReferenceEquals(retry.State,owner.m_gameState) && Object.ReferenceEquals(retry.Source,owner.m_sourceLocation) &&
+     Object.ReferenceEquals(retry.Target,owner.m_targetLocation))action.m_randomSeed=retry.Seed;
+  else input.Retry=null;
+ }
+ // One save scope per world. A detached chain uses the same native queue
+ // links, but is invisible to native fence markers until the save ends.
+ sealed class TransitSavePause {
+  public readonly GameState State;
+  public int Depth;
+  public PathManager.Layer Layer;
+  public PathManager.Action First,Last,RetryFirst,RetryLast;
+  public TransitSavePause(GameState state){State=state;}
+ }
+ static readonly Hashtable TransitSavePauses=new Hashtable();
+ static volatile int ActiveTransitSaves;
+ static readonly LocalDataStoreSlot TransitSaveSlot=Thread.AllocateDataSlot();
 
  public static GameState RequestState(A action) {
   if(action.m_startSegments!=null)foreach(var x in action.m_startSegments){var t=x.m_segment as TransportPathSegment;if(t!=null && t.m_line!=null)return t.m_line.m_gameState;}
@@ -205,16 +277,29 @@ public static partial class CIM2ArrivalMargin {
   if(index!=3 || (enabled==0 && !RoutingOptimizationEnabled()) || action==null || action.CIM2_TransitJob!=null)return;
   var state=RequestState(action);if(state==null)return;
   var job=new TransitJob();job.Action=action;job.State=state;job.Created=state.m_simulationTime.Ticks;
-  job.Bucket=-1;job.Generation=-1;job.Gap=gap;job.Buffer=buffer;job.Seed=action.m_randomSeed;
+  job.Bucket=-1;job.Generation=-1;job.Gap=gap;job.Buffer=buffer;job.InitialSeed=job.Seed=action.m_randomSeed;
   job.ServiceEnabled=enabled!=0;
   job.PrepareAccessBeforeSearch=RoutingOptimizationEnabled() && action.CIM2_AccessWalk!=null;
   job.Starts=action.m_startSegments;job.Ends=action.m_endSegments;
+  var captured=CapturingCandidates();
+  if(captured!=null && Object.ReferenceEquals(captured.Action,action)){
+   job.CandidateStamped=true;job.CandidateRoad=captured.Road;job.CandidateGraph=captured.Graph;
+   var retry=captured.Retry;
+   if(retry!=null){
+    job.Created=retry.Created;job.SearchDeadline=retry.Deadline;job.CandidateRetries=retry.Count;
+    job.Searches=retry.Searches;job.Sets=retry.Sets;
+   }
+  }
   action.CIM2_TransitJob=job;
   Monitor.Enter(JobGate);
   try {if(Draining!=0)job.Cancelled=ExplicitCancel;ActiveJobs[action]=job;}finally{Monitor.Exit(JobGate);}
  }
  static bool OwnerChanged(TransitJob job){
-  return job.Owner!=null && (job.Owner.m_pathFindAction!=job.Action || job.Owner.m_targetLocation!=job.Target);
+  return job.Owner!=null && (job.Owner.m_pathFindAction!=job.Action || job.Owner.m_targetLocation!=job.Target ||
+    job.Owner.m_sourceLocation!=job.Source);
+ }
+ static bool CandidateChanged(TransitJob job){
+  return job.CandidateStamped && (job.CandidateRoad!=CIM2WalkTiming.WalkRoadEpoch() || job.CandidateGraph!=CandidateGraph());
  }
  static long Deadline(TransitJob job){
   return job.PrepareAccessBeforeSearch?Interlocked.Read(ref job.SearchDeadline):job.Created+LifetimeMinutes*Minute;
@@ -229,12 +314,61 @@ public static partial class CIM2ArrivalMargin {
  }
  public static void Bind(CitizenData owner) {
   var a=owner.m_pathFindAction;var job=a==null?null:a.CIM2_TransitJob as TransitJob;
-  if(job!=null){job.Target=owner.m_targetLocation;job.Owner=owner;}
+  if(job!=null){job.Source=owner.m_sourceLocation;job.Target=owner.m_targetLocation;job.Owner=owner;}
  }
- public static void CancelCitizen(CitizenData owner){Cancel(owner.m_pathFindAction);}
+ public static void CancelCitizen(CitizenData owner){
+  if(pendingCandidateRetryCount!=0)TakeCandidateRetry(owner);
+  Cancel(owner.m_pathFindAction);
+ }
+ // Boarded and moving citizens stay under the native owner. Only a citizen
+ // already waiting at a boarding point can wait for inconclusive topology.
+ public static bool MayAdvanceDeliveredTransit(CitizenData owner){
+  if(!RoutingOptimizationEnabled() || owner.m_currentTransport!=null || owner.m_currentStop==null ||
+     owner.m_character==null || !owner.m_character.m_atDestination || owner.m_timer>0)return true;
+  var data=owner.m_transportPath;int start=owner.m_transportIndex;
+  if(data==null || data.m_path==null || (uint)start>=(uint)data.m_path.Length || owner.m_gameState==null)return true;
+  int walk=CIM2WalkTiming.GameWalkPreparationStatus(owner.m_gameState);
+  if(!CIM2WalkTiming.WalkMutationPending() && walk!=0 && walk!=2)return true;
+  var segment=data.m_path[start] as TransportPathSegment;
+  var line=segment==null?null:segment.m_line;
+  if(line==null || !line.m_active || !line.m_complete ||
+     line.m_lineEditTime>=data.m_pathFindTime || !Object.ReferenceEquals(line.m_gameState,owner.m_gameState))return false;
+  var stops=line.m_stops;int index=segment.m_stopIndex;
+  if(stops==null || index<0 || index>=stops.Length-1)return false;
+  var here=stops[index];var ahead=stops[index+1];
+  return here!=null && here.m_stop!=null && ahead!=null && ahead.m_stop!=null &&
+   Object.ReferenceEquals(here.m_segment,segment) && Object.ReferenceEquals(here.m_stop,owner.m_currentStop.m_stop);
+ }
+ static int RetryNativeCandidates(TransitJob job,CitizenData owner){
+  lock(JobGate){
+   if(DeadlineReached(job)){job.Outcome="timeout";return CandidateTerminal;}
+   if(OwnerChanged(job) || job.Cancelled!=0){job.Outcome="cancelled";return CandidateTerminal;}
+   if(!job.CandidateStamped || owner.m_timer!=WaitingCandidateTimer){
+    job.Outcome="candidate_stage_changed";return CandidateTerminal;
+   }
+   if(Draining!=0 || TransitSavePauses.ContainsKey(job.State) || CIM2WalkTiming.WalkMutationPending())return CandidateDeferred;
+   if(job.PrepareAccessBeforeSearch){
+    int walk=CIM2WalkTiming.GameWalkRoadAccessHandle(job.State)!=null?1:CIM2WalkTiming.GameWalkPreparationStatus(job.State);
+    if(walk==0 || walk==2)return CandidateDeferred;
+    if(walk!=1){job.Outcome="walk_rebuild_failed";return CandidateTerminal;}
+   }
+   if(job.Searches>=SearchLimit() || job.Sets>=MaxExclusionSets){
+    job.Outcome="retry_budget";return CandidateTerminal;
+   }
+   PendingCandidateRetries[owner]=new CandidateRetry{State=job.State,Source=owner.m_sourceLocation,Target=owner.m_targetLocation,
+    Seed=job.InitialSeed,Created=job.Created,Deadline=Deadline(job),Count=job.CandidateRetries+1,Searches=job.Searches,Sets=job.Sets};
+   pendingCandidateRetryCount=PendingCandidateRetries.Count;
+   owner.m_pathFindAction=null;owner.m_timer=CandidateTimer;
+  }
+  job.Outcome="stale_candidates";job.WalkHandle=null;job.AccessReceipt=null;
+  CIM2WalkTiming.ForgetAccess(job.Action);return CandidateRestarted;
+ }
  public static bool Poll(CitizenData owner) {
   var a=owner.m_pathFindAction;var job=a==null?null:a.CIM2_TransitJob as TransitJob;
-  if(job==null)return true;
+  if(job==null){
+   if(a==null && owner.m_timer==CandidateTimer && RoutingOptimizationEnabled())BeginCandidateCapture(owner);
+   return true;
+  }
   int cancellation=Interlocked.CompareExchange(ref job.Cancelled,0,0);
   bool ownerChanged=OwnerChanged(job);
   if(cancellation!=0 || ownerChanged || (DeadlineReached(job) && (!job.PrepareAccessBeforeSearch || !a.m_ready))) {
@@ -247,22 +381,42 @@ public static partial class CIM2ArrivalMargin {
   // publication visibility without turning that final handoff into a wait.
   if(!Monitor.TryEnter(a,0))return false;
   try {if(!a.m_ready)return false;}finally{Monitor.Exit(a);}
-  if(a.m_result==null){CIM2WalkTiming.ForgetAccess(a);return true;}
+  // A terminal negative has the same handoff boundary as a positive route.
+  // Suspension or a partially applied graph edit must not become a no-route.
+  if(job.CandidateStamped && (CIM2WalkTiming.WalkMutationPending() || ActiveTransitSaves!=0 ||
+     Interlocked.CompareExchange(ref Draining,0,0)!=0) && !DeadlineReached(job))return false;
+  if(a.m_result==null && (job.Outcome=="timeout" || job.Outcome=="cancelled")){
+   job.AccessReceipt=null;CIM2WalkTiming.ForgetAccess(a);return true;
+  }
+  bool staleEndpoints=CandidateChanged(job) ||
+   !CIM2WalkTiming.GameAccessReceiptCurrent(job.AccessReceipt,owner.m_sourceLocation,owner.m_targetLocation);
+  if(job.CandidateStamped && (staleEndpoints || (a.m_result==null && job.Generation>=0 && Stale(job)))){
+   if(RetryNativeCandidates(job,owner)!=CandidateTerminal)return false;
+   job.AccessReceipt=null;job.WalkHandle=null;
+   CIM2WalkTiming.ForgetAccess(a);a.m_result=null;a.m_length=0;return true;
+  }
+  if(a.m_result==null){job.AccessReceipt=null;CIM2WalkTiming.ForgetAccess(a);return true;}
   bool valid;
   a.m_startSegments=job.Starts;a.m_endSegments=job.Ends;
   try {valid=!Stale(job) && (!job.ServiceEnabled || FailureOnSimulationThread(a,job.Gap,job.Buffer)<0) && !Stale(job);}
+  catch(StationReadUnavailable){valid=false;}
   finally{a.m_startSegments=null;a.m_endSegments=null;}
-  if(valid && CIM2WalkTiming.GameAccessCurrent(a) && (job.WalkHandle==null || CIM2WalkTiming.InspectStatus(job.WalkHandle,job.State)==1)){job.WalkHandle=null;CIM2WalkTiming.ForgetAccess(a);return true;}
+  if(valid && !CandidateChanged(job) && CIM2WalkTiming.GameAccessCurrent(a) &&
+     (job.WalkHandle==null || PlanningStationStatus(job,job.WalkHandle,job.State)==1)){
+   if(job.PartialWalk && CIM2WalkTiming.InspectStatus(job.WalkHandle,job.State)==0)Interlocked.Increment(ref partialRoutesDelivered);
+   job.WalkHandle=null;job.AccessReceipt=null;CIM2WalkTiming.ForgetAccess(a);return true;
+  }
   if(job.Searches>=SearchLimit()){CIM2WalkTiming.ForgetAccess(a);a.m_result=null;a.m_length=0;return true;}
   Monitor.Enter(JobGate);
   try {
-   if(Draining!=0 || IsCancelled(job)){
-    if(DeadlineReached(job) && !OwnerChanged(job) && Draining==0 && job.Cancelled==0)job.Outcome="timeout";
+   if(IsCancelled(job)){
+    if(DeadlineReached(job) && !OwnerChanged(job) && job.Cancelled==0)job.Outcome="timeout";
     CIM2WalkTiming.ForgetAccess(a);a.m_result=null;a.m_length=0;return true;
    }
+   if(Draining!=0 || TransitSavePauses.ContainsKey(job.State) || CIM2WalkTiming.WalkMutationPending())return false;
    a.m_ready=false;a.m_result=null;a.m_length=0;
    a.m_startSegments=job.Starts;a.m_endSegments=job.Ends;
-   job.Completed=0;job.Outcome=null;job.Bucket=-1;ActiveJobs[a]=job;job.Layer.AddAction(a);
+   job.Completed=0;job.Outcome=null;job.AccessReceipt=null;job.Bucket=-1;ActiveJobs[a]=job;job.Layer.AddAction(a);
   }finally{Monitor.Exit(JobGate);}
   return false;
  }
@@ -272,7 +426,10 @@ public static partial class CIM2ArrivalMargin {
  }
  static void CancelJob(TransitJob job,int reason){
   Interlocked.CompareExchange(ref job.Cancelled,reason,0);
-  lock(JobGate){if(job.WaitingForWalk)Complete(job,false);else if(job.Completed!=0)CIM2WalkTiming.ForgetAccess(job.Action);}
+  lock(JobGate){
+   if(job.WaitingForWalk)Complete(job,false);
+   else if(job.Completed!=0){job.AccessReceipt=null;CIM2WalkTiming.ForgetAccess(job.Action);}
+  }
  }
  public static void Changed() {
   ChangedTopology();
@@ -280,27 +437,127 @@ public static partial class CIM2ArrivalMargin {
   Interlocked.Increment(ref PatternRevision);Patterns=new Hashtable();ResetWindowCache();
  }
  public static void ChangedRouting(){Interlocked.Increment(ref DataGeneration);}
- public static void ChangedGraph(){CIM2WalkTiming.InvalidateWalkRoads();Interlocked.Increment(ref DataGeneration);ChangedTopology();ResetWindowCache();}
+ public static void ChangedGraph(){
+  CIM2WalkTiming.InvalidateWalkRoads();Interlocked.Increment(ref DataGeneration);Interlocked.Increment(ref CandidateGraphGeneration);
+  ChangedTopology();ResetWindowCache();
+ }
  public static void ChangedLayer(PathManager.Layer layer){if(layer.CIM2_TransitLayer)ChangedGraph();}
  public static void ChangedSegment(PathManager.Layer layer,S segment,uint length,uint quality,uint cost) {
-  if(layer.CIM2_TransitLayer && segment!=null &&
-     (segment.m_length!=length || segment.m_quality!=quality || segment.m_cost!=cost))ChangedRouting();
+  if(!layer.CIM2_TransitLayer || segment==null)return;
+  if(segment.m_length!=length || segment.m_cost!=cost){ChangedRouting();return;}
+  if(segment.m_quality==quality)return;
+  // An entry is proof for exactly one revision. A concurrent reader that
+  // sees a revision before its entry is published must retry conservatively.
+  int revision=Interlocked.Increment(ref DataGeneration);
+  long stamp=((long)revision<<32)|(uint)QualityBit(segment);
+  Interlocked.Exchange(ref QualityChanges[revision & (QualityHistory-1)],stamp);
  }
  public static void SetOffset(LineData.Stop stop,long value){if(stop.m_timeOffset!=value){stop.m_timeOffset=value;ChangedRouting();}}
  public static void SetDirty(LineData.Stop stop,bool value){if(stop.m_pathDirty!=value){stop.m_pathDirty=value;ChangedRouting();}}
  static long ReturnBucket(long duration){return duration<=0?0:(duration/(5*Minute)+(duration%(5*Minute)==0?0:1));}
  public static void SetDuration(LineData line,long value){if(line.m_estimatedDuration!=value){long before=ReturnBucket(line.m_estimatedDuration-line.m_departureOffset);line.m_estimatedDuration=value;ChangedRouting();if(before!=ReturnBucket(value-line.m_departureOffset))ResetWindowCache();}}
  public static void SetDepartureOffset(LineData line,long value){if(line.m_departureOffset!=value){long before=ReturnBucket(line.m_estimatedDuration-line.m_departureOffset);line.m_departureOffset=value;ChangedRouting();if(before!=ReturnBucket(line.m_estimatedDuration-value))ResetWindowCache();}}
+ public static void BeginTransitSave(GameState state){
+  lock(JobGate){
+   var existing=Thread.GetData(TransitSaveSlot) as TransitSavePause;
+   if(existing!=null){
+    if(!Object.ReferenceEquals(existing.State,state))
+     throw new InvalidOperationException("Cannot save a second transit world inside a save");
+    existing.Depth++;
+    return;
+   }
+   var pause=new TransitSavePause(state);
+   TransitSavePauses.Add(state,pause);
+   pause.Depth=1;Thread.SetData(TransitSaveSlot,pause);ActiveTransitSaves++;
+  }
+ }
+ public static bool SavingPathManager(PathManager manager){
+  var pause=Thread.GetData(TransitSaveSlot) as TransitSavePause;
+  return pause!=null && Object.ReferenceEquals(pause.State.m_pathManager,manager);
+ }
+ static bool HoldForTransitSave(TransitJob job,bool continuation){
+  // Caller owns JobGate and the Action has already been removed from Layer3.
+  var pause=TransitSavePauses[job.State] as TransitSavePause;
+  if(pause==null || job.Owner==null || IsCancelled(job))return false;
+  if(pause.Layer!=null && !Object.ReferenceEquals(pause.Layer,job.Layer))
+   throw new InvalidOperationException("Transit save crossed path layers");
+  pause.Layer=job.Layer;
+  if(continuation){
+   if(pause.RetryLast==null)pause.RetryFirst=job.Action;else pause.RetryLast.m_next=job.Action;
+   pause.RetryLast=job.Action;
+  }else{
+   if(pause.Last==null)pause.First=job.Action;else pause.Last.m_next=job.Action;
+   pause.Last=job.Action;
+  }
+  return true;
+ }
+ public static void EndTransitSave(GameState state){
+  lock(JobGate){
+   var pause=Thread.GetData(TransitSaveSlot) as TransitSavePause;
+   if(pause==null || !Object.ReferenceEquals(pause.State,state) || --pause.Depth!=0)return;
+   Thread.SetData(TransitSaveSlot,null);ActiveTransitSaves--;TransitSavePauses.Remove(state);
+   if(pause.RetryFirst!=null){
+    if(pause.Last==null)pause.First=pause.RetryFirst;else pause.Last.m_next=pause.RetryFirst;
+    pause.Last=pause.RetryLast;pause.RetryFirst=pause.RetryLast=null;
+   }
+   if(pause.First==null)return;
+   var layer=pause.Layer;
+   var queue=layer.CIM2_WalkQueueGate();
+   if(queue==null){DrainSavedTransit(pause.First);return;}
+   // Same lock and tail insertion as native Layer.AddAction. No individual
+   // actions are allocated, rerun, or waited on by the save thread.
+   lock(queue){
+    if(layer.m_queueLast==null)layer.m_queueFirst=pause.First;
+    else layer.m_queueLast.m_next=pause.First;
+    layer.m_queueLast=pause.Last;
+    Monitor.Pulse(queue);
+   }
+  }
+ }
+ public static int TransitSaveProjection(CitizenData owner){
+  var action=owner.m_pathFindAction;
+  if(action==null)return 0;
+  var job=action.CIM2_TransitJob as TransitJob;
+  if(job==null || !Object.ReferenceEquals(job.Owner,owner))return 0;
+  var pause=Thread.GetData(TransitSaveSlot) as TransitSavePause;
+  if(pause==null || !Object.ReferenceEquals(pause.State,owner.m_gameState))return 0;
+  if(action.m_ready){
+   // A ready result held back by a temporary save can still be obsolete.
+   // Read only version fields here; physical pose checks belong to Poll.
+   if(!job.CandidateStamped || owner.m_timer!=WaitingCandidateTimer ||
+      (!CandidateChanged(job) && (job.Generation<0 || !Stale(job))))return 0;
+   return IsCancelled(job)?2:1;
+  }
+  // Native PathFindAction save data has no inputs or queue. A not-ready
+  // serialized action would block stock TickIdle forever after a reload.
+  // Cancelled and superseded work goes directly to the native empty-action path.
+  return job.Completed==0 && !IsCancelled(job)?1:2;
+ }
+ static void DrainSavedTransit(PathManager.Action first){
+  for(var action=first;action!=null;){
+   var next=action.m_next;action.m_next=null;
+   var job=(TransitJob)((A)action).CIM2_TransitJob;
+   Interlocked.CompareExchange(ref job.Cancelled,ExplicitCancel,0);
+   Complete(job,false);
+   action=next;
+  }
+ }
  public static void BeginDrain() {
   Monitor.Enter(JobGate);
   try {
    Draining++;
+   PendingCandidateRetries.Clear();
+   pendingCandidateRetryCount=0;
    var sleeping=new ArrayList();
    foreach(TransitJob job in ActiveJobs.Values){
     Interlocked.CompareExchange(ref job.Cancelled,ExplicitCancel,0);
     if(job.WaitingForWalk)sleeping.Add(job);
    }
    foreach(TransitJob job in sleeping)Complete(job,false);
+   foreach(TransitSavePause pause in TransitSavePauses.Values){
+    DrainSavedTransit(pause.First);DrainSavedTransit(pause.RetryFirst);
+    pause.First=pause.Last=pause.RetryFirst=pause.RetryLast=null;
+   }
   }
   finally{Monitor.Exit(JobGate);}
   Changed();
@@ -318,6 +575,7 @@ public static partial class CIM2ArrivalMargin {
   if(job.WaitingForWalk)CIM2WalkTiming.Forget(job.Action);
   job.WaitingForWalk=false;if(!success)job.WalkHandle=null;
   var a=job.Action;
+  job.AccessReceipt=CIM2WalkTiming.CaptureGameAccessReceipt(a);
   if(success)job.Outcome="success";
   else if(job.Cancelled==DeadlineCancel)job.Outcome="timeout";
   else if(job.Cancelled!=0 || OwnerChanged(job))job.Outcome="cancelled";
@@ -335,23 +593,62 @@ public static partial class CIM2ArrivalMargin {
   Monitor.Enter(JobGate);
   try {
    if(Draining!=0 || IsCancelled(job)){Complete(job,false);return;}
+   if(ActiveTransitSaves!=0 && HoldForTransitSave(job,true))return;
    job.Layer.AddAction(a);
   }finally{Monitor.Exit(JobGate);}
+ }
+ // The ring stores no game references. Collisions in the per-search filter
+ // cause extra rechecks only. Never advance the original revision on a hit:
+ // later slices can still encounter an edge changed during an earlier slice.
+ const int QualityHistory=64, QualityWords=128;
+ static readonly long[] QualityChanges=new long[QualityHistory];
+ static int QualityBit(S segment){
+  uint h=unchecked((uint)System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(segment));
+  return (int)((h^(h>>16)^(h>>5)) & (QualityWords*32-1));
+ }
+ static uint ReadQuality(A action,S segment){
+  var job=action.CIM2_TransitJob as TransitJob;
+  if(job!=null && job.QualityReads!=null){
+   int bit=QualityBit(segment);
+   job.QualityReads[bit>>5]|=1<<(bit&31);
+  }
+  return segment.m_quality;
+ }
+ static int ReadPlatformQuality(A action,IStopData platform){
+  // Unrecognised providers and depots may derive quality from mutable stock.
+  var job=action.CIM2_TransitJob as TransitJob;
+  if(job!=null && platform.GetType()!=typeof(StopData))job.QualityReads=null;
+  return platform.GetQuality();
+ }
+ static bool UnrelatedQualityChanges(TransitJob job,int current){
+  int origin=job.Generation;
+  var reads=job.QualityReads;
+  if(reads==null || origin<0 || current<=origin || current-origin>QualityHistory)return false;
+  for(int v=current;v>origin;v--){
+   long stamp=Interlocked.Read(ref QualityChanges[v & (QualityHistory-1)]);
+   if((int)(stamp>>32)!=v)return false;
+   int bit=unchecked((int)stamp);
+   if((reads[bit>>5] & (1<<(bit&31)))!=0)return false;
+  }
+  return current==Interlocked.CompareExchange(ref DataGeneration,0,0);
  }
  static void ResetSearch(TransitJob job) {
   job.Pending=null;job.Current=null;job.Catalog=null;job.Seen.Clear();job.EdgeCount=0;job.Initial=true;
   job.Selected=false;job.Reach=null;job.Proofs.Clear();job.BoardMemo.Clear();
   job.TimedPops=0;job.TimedLabels=0;job.TimedLimited=job.TimedBudgetIncomplete=false;
-  DropTimedWork(job);job.TimedSlices=0;job.TimedSlicePops=0;
+  DropTimedWork(job);job.TimedRetryOrigin=job.AttemptOrigin=-1;job.ResumeAfterStationReach=false;job.TimedSlices=0;job.TimedSlicePops=0;
   job.Bucket=job.State.m_simulationTime.Ticks/(5*Minute);
   job.Generation=Interlocked.CompareExchange(ref DataGeneration,0,0);
+  if(job.QualityReads!=null)Array.Clear(job.QualityReads,0,job.QualityReads.Length);
   // A timetable search validates each line at the actual transfer time. A
   // city snapshot at departure would exclude first services opening en route.
   job.Action.CIM2_TransitSnapshot=job.ServiceEnabled && !(RoutingOptimizationEnabled() && TimedRequest(job.Action))
    ?GetWindow(job.State,job.Gap,job.Buffer):null;
  }
  static bool Stale(TransitJob job) {
-  return (job.ServiceEnabled && job.Bucket!=job.State.m_simulationTime.Ticks/(5*Minute)) || job.Generation!=Interlocked.CompareExchange(ref DataGeneration,0,0);
+  if(job.ServiceEnabled && job.Bucket!=job.State.m_simulationTime.Ticks/(5*Minute))return true;
+  int current=Interlocked.CompareExchange(ref DataGeneration,0,0);
+  return job.Generation!=current && !UnrelatedQualityChanges(job,current);
  }
  static void Alternatives(TransitJob job,int fail) {
   var rejected=job.Action.m_result;Work batch=null,tail=null;
@@ -388,19 +685,75 @@ public static partial class CIM2ArrivalMargin {
    }finally{Monitor.Exit(JobGate);}
   }
  }
+ // The optional scheduler replaces this no-op. Both normal and asynchronous
+ // continuations use the exact same timed search and final validation.
+ static bool QueueTimedSlice(TransitJob job,PathManager.Layer layer){return false;}
+ public static void ResumeTimedSlice(TransitJob job,bool finished,bool retry){
+  try{
+   if(IsCancelled(job)){Complete(job,false);return;}
+   var work=(TimedSearchWork)job.TimedWork;
+   work.ParallelTopology=null;
+   if(Stale(job) || CIM2WalkTiming.InspectStatus(job.WalkHandle,job.State)!=1 ||
+      work.ProxyFrame!=job.State.m_frameTimeSpan || work.ProxyCitizenSpeed!=job.State.m_citizenSpeed){
+    ResetSearch(job);Requeue(job);return;
+   }
+   if(retry){
+    // Reuse the selected exclusion set, seed and origin in the serial replay.
+    job.TimedRetryOrigin=work.Origin;job.Selected=true;job.Searches--;
+    DropTimedWork(job);job.TimedSlices=job.TimedSlicePops=0;Requeue(job);return;
+   }
+   if(!finished){Requeue(job);return;}
+   FinishTimedSlice(job,work);
+   FinishBatch(job,true);
+  }catch{Complete(job,false);throw;}
+ }
+ static void FinishBatch(TransitJob job,bool usesWalk){
+  if(IsCancelled(job)){Complete(job,false);return;}
+  if(Stale(job) || usesWalk && PlanningStationStatus(job,job.WalkHandle,job.State)!=1){ResetSearch(job);Requeue(job);return;}
+  var action=job.Action;
+  if(action.m_result!=null){
+   int fail=job.ServiceEnabled?Failure(action,job.Gap,job.Buffer):-1;
+   if(fail<0){Complete(job,true);return;}
+   Alternatives(job,fail);
+  }
+  if(job.Pending==null || job.Searches>=SearchLimit())Complete(job,false);else Requeue(job);
+ }
  public static bool TryBatch(A action,PathManager.Layer layer) {
   var job=action.CIM2_TransitJob as TransitJob;if(job==null)return false;
   job.Layer=layer;layer.CIM2_TransitLayer=true;
   if(job.Completed!=0)return true;
   try {
    if(IsCancelled(job) || (job.Searches>=SearchLimit() && job.TimedWork==null)){Complete(job,false);return true;}
+   if(CandidateChanged(job)){job.Outcome="stale_candidates";Complete(job,false);return true;}
+   if(ActiveTransitSaves!=0)lock(JobGate){if(HoldForTransitSave(job,false))return true;}
    if(Stale(job))ResetSearch(job);
    if(job.Searches>=SearchLimit() && job.TimedWork==null){Complete(job,false);return true;}
    bool optimized=RoutingOptimizationEnabled();
+   if(job.PartialWalk && CIM2WalkTiming.InspectStatus(job.WalkHandle,job.State)==1)job.PartialWalk=false;
    bool usesWalk=optimized && (action.CIM2_AccessWalk!=null || TimedRequest(action));
    bool timed=usesWalk && job.ServiceEnabled;
-   if(usesWalk && CIM2WalkTiming.InspectStatus(job.WalkHandle,job.State)!=1){
-    object handle=CIM2WalkTiming.GameWalkHandle(job.State);
+   if(usesWalk && action.CIM2_AccessWalk!=null){
+    A.SegmentItem[] starts,ends;int status;
+    lock(JobGate){
+     if(IsCancelled(job)){Complete(job,false);return true;}
+     if(ActiveTransitSaves!=0 && HoldForTransitSave(job,false))return true;
+     object accessHandle=CIM2WalkTiming.GameWalkRoadAccessHandle(job.State);
+     if(accessHandle==null && CIM2WalkTiming.HoldForGameAccess(job.State,action,out accessHandle)){
+      job.WaitingForWalk=true;return true;
+     }
+     status=CIM2WalkTiming.GameAccessViewWithDeadline(accessHandle,action,Deadline(job),out starts,out ends);
+     if(status==0){
+      if(CIM2WalkTiming.InspectStatus(accessHandle,job.State)!=1)Interlocked.Increment(ref earlyAccessWaits);
+      job.WaitingForWalk=true;return true;
+     }
+    }
+    if(status==2){Requeue(job);return true;}
+    if(status!=1){job.Outcome="access_measurement_failed";Complete(job,false);return true;}
+    if(starts.Length==0 || ends.Length==0){job.Outcome="access_disconnected";Complete(job,false);return true;}
+    job.Starts=action.m_startSegments=starts;job.Ends=action.m_endSegments=ends;
+   }
+   if(usesWalk && PlanningStationStatus(job,job.WalkHandle,job.State)!=1){
+    object handle=CIM2WalkTiming.GameStationReadHandle(job.State);
     if(handle==null){
      lock(JobGate){
       if(Draining!=0 || IsCancelled(job)){Complete(job,false);return true;}
@@ -408,18 +761,7 @@ public static partial class CIM2ArrivalMargin {
      }
     }
     if(job.WalkHandle!=null && !Object.ReferenceEquals(job.WalkHandle,handle))ResetSearch(job);
-    job.WalkHandle=handle;
-   }
-   if(usesWalk && action.CIM2_AccessWalk!=null){
-    A.SegmentItem[] starts,ends;int status;
-    lock(JobGate){
-     status=CIM2WalkTiming.GameAccessViewWithDeadline(job.WalkHandle,action,Deadline(job),out starts,out ends);
-     if(status==0){job.WaitingForWalk=true;return true;}
-    }
-    if(status==2){Requeue(job);return true;}
-    if(status!=1){job.Outcome="access_measurement_failed";Complete(job,false);return true;}
-    if(starts.Length==0 || ends.Length==0){job.Outcome="access_disconnected";Complete(job,false);return true;}
-    job.Starts=action.m_startSegments=starts;job.Ends=action.m_endSegments=ends;
+    job.WalkHandle=handle;job.PartialWalk=CIM2WalkTiming.InspectStatus(handle,job.State)!=1;
    }
    // Access preparation and route search share one deadline; only the first search starts it.
    StartSearchDeadline(job);
@@ -431,8 +773,9 @@ public static partial class CIM2ArrivalMargin {
     if(Proven(job)){if(job.Pending==null)Complete(job,false);else Requeue(job);return true;}
     job.Reach=timed || (job.Current!=null && PruneMode==0)?null:StartReach(action,job.Current);job.Selected=true;
    }
-   int reachable=timed?1:job.Current==null?ReachSlice(action,job.Reach):
+   int reachable=timed || job.ResumeAfterStationReach?1:job.Current==null?ReachSlice(action,job.Reach):
     (PruneMode==0?1:ReachSliceLimited(action,job.Reach,PruneMode==2?64:512));
+   job.ResumeAfterStationReach=false;
    if(reachable==0 && job.Current!=null && PruneMode==2)reachable=1;
    if(reachable==0){Requeue(job);return true;}
    job.Selected=false;job.Reach=null;
@@ -442,7 +785,9 @@ public static partial class CIM2ArrivalMargin {
    }
    action.m_result=null;action.m_length=0;action.m_randomSeed=job.Seed;job.NativeNodes=0;
    if(timed){
-    if(!TimedSlice(job)){
+    int result=DispatchTimedSlice(job);
+    if(result==2)return true;
+    if(result==0){
      if(IsCancelled(job)){Complete(job,false);return true;}
      if(Stale(job))ResetSearch(job);Requeue(job);return true;
     }
@@ -455,15 +800,9 @@ public static partial class CIM2ArrivalMargin {
      if(job.Searches==1)job.Seed=action.m_randomSeed;
     }
    }
-   if(IsCancelled(job)){Complete(job,false);return true;}
-   if(Stale(job) || usesWalk && CIM2WalkTiming.InspectStatus(job.WalkHandle,job.State)!=1){ResetSearch(job);Requeue(job);return true;}
-   if(action.m_result!=null) {
-    int fail=job.ServiceEnabled?Failure(action,job.Gap,job.Buffer):-1;
-    if(fail<0){Complete(job,true);return true;}
-    Alternatives(job,fail);
-   }
-   if(job.Pending==null || job.Searches>=SearchLimit())Complete(job,false);else Requeue(job);
-  }catch{Complete(job,false);throw;}
+   FinishBatch(job,usesWalk);
+  }catch(StationReadUnavailable pending){WaitForActualStationPair(job,pending);}
+  catch{Complete(job,false);throw;}
   return true;
  }
 }

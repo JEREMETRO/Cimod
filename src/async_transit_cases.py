@@ -110,6 +110,69 @@ def verify(n):
     assert field(replacement,'m_result') is None
     print('Citizen pending/cancel: nonblocking yield and detached empty-result completion passed')
 
+    begin_save=h.GetMethod('BeginTransitSave',f)
+    if begin_save is not None:
+        world=n['state']
+        save_layer=n['new'](n['layer'])
+        n['put'](save_layer,'m_queueLock',Object())
+        sentinel=n['new'](n['act'].BaseType)
+        n['put'](save_layer,'m_queueFirst',sentinel)
+        n['put'](save_layer,'m_queueLast',sentinel)
+        native_next=n['act'].BaseType.GetField('m_next',f)
+        ready=n['act'].BaseType.GetField('m_ready',f)
+        projection=h.GetMethod('TransitSaveProjection',f)
+
+        def save_request(seed):
+            action=n['new'](n['act'])
+            owner=n['new'](n['a'].GetType('CitizenData'))
+            n['put'](owner,'m_gameState',world)
+            n['put'](owner,'m_pathFindAction',action)
+            n['put'](action,'m_startSegments',n['entries']([origin]))
+            n['put'](action,'m_endSegments',n['entries']([destination]))
+            n['put'](action,'m_randomSeed',UInt64(seed))
+            enroll.Invoke(None,[n['Int32'](3),action,n['Int32'](1),n['Int32'](180),n['Int32'](60)])
+            h.GetMethod('Bind',f).Invoke(None,[owner])
+            request=field(action,'CIM2_TransitJob')
+            n['put'](request,'Layer',save_layer)
+            return owner,action,request
+
+        first,one,first_job=save_request(111)
+        second,two,_=save_request(222)
+        _,retry,retry_job=save_request(333)
+        sleeping,walk,walk_job=save_request(444)
+        stale,dropped,_=save_request(555)
+        completed,completed_action,_=save_request(666)
+        n['put'](walk_job,'WaitingForWalk',True)
+        n['put'](completed_action,'m_ready',True)
+        h.GetMethod('Cancel',f).Invoke(None,[dropped])
+        baseline_age=int(field(first_job,'Created'))
+        assert int(projection.Invoke(None,[first]))==0
+        begin_save.Invoke(None,[world])
+        try:
+            h.GetMethod('Requeue',f).Invoke(None,[retry_job])
+            for action in (one,two):
+                n['act'].GetMethod('Execute',f).Invoke(action,[save_layer])
+                assert not ready.GetValue(action)
+            assert field(save_layer,'m_queueFirst')==sentinel and native_next.GetValue(sentinel) is None
+            assert int(projection.Invoke(None,[first]))==1 and int(projection.Invoke(None,[sleeping]))==1
+            assert int(projection.Invoke(None,[stale]))==2 and int(projection.Invoke(None,[completed]))==0
+        finally:
+            h.GetMethod('EndTransitSave',f).Invoke(None,[world])
+        assert field(save_layer,'m_queueFirst')==sentinel and field(save_layer,'m_queueLast')==retry
+        assert native_next.GetValue(sentinel)==one and native_next.GetValue(one)==two
+        assert native_next.GetValue(two)==retry and native_next.GetValue(retry) is None
+        assert not ready.GetValue(one) and not ready.GetValue(two)
+        assert int(field(first_job,'Created'))==baseline_age and int(field(first_job,'Seed'))==111
+        assert int(field(first_job,'Searches'))==0 and bool(field(walk_job,'WaitingForWalk'))
+        assert int(projection.Invoke(None,[first]))==0
+        for action in (one,two,retry,completed_action,dropped):
+            h.GetMethod('Cancel',f).Invoke(None,[action])
+            n['put'](action,'m_next',None)
+            n['act'].GetMethod('Execute',f).Invoke(action,[save_layer])
+        h.GetMethod('Cancel',f).Invoke(None,[walk])
+        print('Transit save: FIFO before continuation, original seed and age, and native retry projection passed')
+
+
     # Enter the native core with a cancellation already visible, modeling a
     # cancellation between TryBatch's entry check and queue expansion.
     chain=[n['new'](n['sg']) for _ in range(300)]

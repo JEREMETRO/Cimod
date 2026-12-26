@@ -92,6 +92,7 @@ class FieldSpec:
 FIELDS: dict[str, FieldSpec] = {}
 PARAMETER_SWITCHES = {
     'simulation.x64_enabled': 'simulation.enabled',
+    'transit.actual_walk': 'fixes.stage_transit',
     'transit.max_lines': 'transit.max_lines_enabled',
     'autosave.interval_minutes': 'autosave.quicksave_enabled',
     'autosave.auto_city': 'autosave.daily_enabled',
@@ -116,9 +117,11 @@ for key, label in (('transit.max_lines_enabled', '限制乘坐线路数'),
                    ('simulation.x64_enabled', '64位运行'),
                    ('transit.service_enabled', '按运营时间选择公交'),
                    ('fixes.stage_transit', '算路算法优化'),
+                   ('transit.actual_walk', '使用实际步行距离'),
                    ('fixes.bus_timetable', '启用可自定义间隔、支持上下行的时刻表'),
                    ('fixes.multiplayer_sync', '多人线路同步修复'),
                    ('fixes.object_display', '对象显示修复'),
+                   ('fixes.pov_camera', '第一人称视角'),
                    ('hidpi.enabled', '高分屏适配'),
                    ('fixes.ui_mesh_capacity', '界面绘制修复'), ('fixes.map_recovery', '地图修复')):
     FIELDS[key] = FieldSpec(key, label, kind='boolean')
@@ -180,7 +183,7 @@ def in_scope(key: str, scope: SaveScope, include_daily_plan: bool) -> bool:
     if scope == SaveScope.MAP_FIX:
         return key == 'fixes.map_recovery'
     if scope == SaveScope.STAGE_FIX:
-        return key == 'fixes.stage_transit'
+        return key in ('fixes.stage_transit', 'transit.actual_walk')
     if scope == SaveScope.BUS_TIMETABLE_FIX:
         return key == 'fixes.bus_timetable'
     if scope == SaveScope.MULTIPLAYER_FIX:
@@ -279,6 +282,10 @@ def validate_draft(snapshot: EditorSnapshot, raw: dict[str, str | bool],
             continue
         values[key] = value
         dirty.add(key)
+    if ('fixes.stage_transit' in dirty and not values['fixes.stage_transit']
+            and snapshot.values.get('transit.actual_walk')):
+        values['transit.actual_walk'] = False
+        dirty.add('transit.actual_walk')
     daily_dirty = any(is_daily_key(key) for key in dirty)
     if (scope != SaveScope.BUS_TIMETABLE_FIX and values.get('autosave.daily_enabled') is True
             and values.get('autosave.auto_city', True) is False

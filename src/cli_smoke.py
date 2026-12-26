@@ -10,15 +10,25 @@ from model_settings import *
 from assembly_editor import AssemblyEditor
 from file_storage import sha256
 
-def _unified_smoke_test(source: Path) -> dict:
+def _unified_smoke_test(source: Path, pristine: bytes | None = None) -> dict:
     """Exercise the actual bundled Qt file service with all repair components."""
     from application.editor_service import EditorService
     from application.editor_session import EditorSession
     from application.settings_schema import SaveScope, ValidatedChanges
     target = source.with_name('AllFeatures.dll')
-    shutil.copy2(source, target)
     sidecar = source.with_suffix(source.suffix + '.cim2mod.json')
     target_sidecar = target.with_suffix(target.suffix + '.cim2mod.json')
+    if pristine is not None:
+        # The legacy fixture has already been edited by the time it is copied
+        # under this new name. Pin its verified original before switching engines.
+        from hashlib import sha256 as digest
+        from file_storage import backup
+        if digest(pristine).hexdigest().upper() != EXPECTED_ASSEMBLY_SHA256:
+            raise ValueError('Unexpected original DLL in packaged self-check')
+        target_sidecar.unlink(missing_ok=True)
+        target.write_bytes(pristine)
+        backup(target, BACKUP_ROOT)
+    shutil.copy2(source, target)
     if sidecar.exists():
         shutil.copy2(sidecar, target_sidecar)
     else:
@@ -29,6 +39,7 @@ def _unified_smoke_test(source: Path) -> dict:
         'simulation.enabled': True,
         'fixes.ui_mesh_capacity': True,
         'fixes.object_display': True,
+        'fixes.pov_camera': True,
         'fixes.stage_transit': True,
         'fixes.bus_timetable': True,
         'fixes.map_recovery': True,
@@ -56,6 +67,42 @@ def _unified_smoke_test(source: Path) -> dict:
         raise RuntimeError('Unified packaged smoke identity differs')
     return {'path': str(target), 'sha256': sha256(target),
             'verified_settings': expected, 'file_service': True}
+
+
+def _camera_routes_smoke_test(source: Path) -> dict:
+    """Produce both playable, camera-enabled DLLs using the frozen application."""
+    from uuid import uuid4
+    from application.editor_service import EditorService
+    from application.editor_session import EditorSession
+    from application.settings_schema import SaveScope, ValidatedChanges
+    from application.routing_backend import installed_editor
+
+    run = uuid4().hex[:12]
+    service = EditorService(source.parent / ('camera-backups-' + run))
+    outputs = {}
+    for mode, walk in (('Classic', False), ('Walking', True)):
+        target = source.with_name(f'Pov{mode}-{run}.dll')
+        with target.open('xb') as output, source.open('rb') as original:
+            shutil.copyfileobj(original, output)
+        session = EditorSession(service.inspect(target))
+        choices = {'simulation.enabled': True, 'fixes.pov_camera': True,
+                   'fixes.stage_transit': True, 'transit.service_enabled': True,
+                   'transit.actual_walk': walk, 'fixes.bus_timetable': True,
+                   'hidpi.enabled': True, 'autosave.daily_enabled': False,
+                   'autosave.quicksave_enabled': False}
+        for key, value in choices.items():
+            session.set_value(key, value)
+        plan = session.validate(SaveScope.ALL_CHANGES)
+        if not isinstance(plan, ValidatedChanges):
+            raise RuntimeError(f'{mode} camera settings rejected: {plan!r}')
+        saved = service.save(session.snapshot, plan, SaveScope.ALL_CHANGES)
+        snapshot = service.inspect(target)
+        if (not saved.changed or saved.snapshot.identity != snapshot.identity
+                or installed_editor(target).walking != walk
+                or any(snapshot.values.get(k) != v for k, v in choices.items())):
+            raise RuntimeError(f'{mode} camera and routing readback failed')
+        outputs[mode] = {'path': str(target), 'sha256': sha256(target), 'settings': choices}
+    return outputs
 
 
 def packaged_runtime_test(path: Path) -> dict:
@@ -153,8 +200,9 @@ def packaged_smoke_test(path: Path) -> dict:
         raise ValueError("打包自检只允许使用 test_workspace 中的 Assembly-CSharp.dll")
     if sha256(target) != EXPECTED_ASSEMBLY_SHA256:
         raise ValueError("打包自检必须从原始测试 DLL 开始")
+    camera_routes = _camera_routes_smoke_test(target)
     previous = target.with_name('PreviousTimetable.dll')
-    pristine = target.read_bytes() if previous.is_file() else None
+    pristine = target.read_bytes()
     target.with_suffix(target.suffix + ".cim2mod.json").unlink(missing_ok=True)
     independent = target.with_name('TransitOnly.dll')
     shutil.copy2(target, independent)
@@ -187,9 +235,9 @@ def packaged_smoke_test(path: Path) -> dict:
         game_settings['transit_time_multiplier'], game_settings['max_lines'], True,
         game_settings['transit_service_gap_minutes'], game_settings['transit_first_departure_buffer_minutes'],
         transit_search_strength=256)
-    unified = _unified_smoke_test(game_target)
+    unified = _unified_smoke_test(game_target, pristine)
     upgrade = {}
-    if pristine is not None:
+    if previous.is_file():
         previous_config = previous.with_suffix('.dll.cim2mod.json')
         upgrade['timetable_repair'] = _timetable_repair_smoke_test(previous_config, pristine)
         upgrade['timetable_upgrade'] = _timetable_upgrade_smoke_test(previous)
@@ -203,5 +251,6 @@ def packaged_smoke_test(path: Path) -> dict:
         "resource_root": str(RESOURCE_ROOT),
         "backup_root": str(BACKUP_ROOT),
         "unified": unified,
+        "camera_routes": camera_routes,
         **upgrade,
     }

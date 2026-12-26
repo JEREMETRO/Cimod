@@ -130,3 +130,4 @@ public static partial class CIM2ArrivalMargin
     }
 #endif
 }
+

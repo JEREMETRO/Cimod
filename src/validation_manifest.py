@@ -2,6 +2,9 @@
 from collections.abc import Mapping
 
 TESTS = (
+    'test_pov_camera.py',
+    'test_pov_service.py',
+    'test_pov_ui.py',
     'test_bus_service_calendar.py',
     'test_bus_timetable_native_ui.py',
     'test_bus_timetable_templates.py',
@@ -41,6 +44,8 @@ TESTS = (
     'test_simulation_optimization.py',
     'test_simulation_optimization_service.py',
     'test_simulation_optimization_ui.py',
+    'test_route_mode_ui.py',
+    'test_route_mode_service.py',
     'test_modifier.py',
     'test_ruleset.py',
     'test_v1_schedule.py',

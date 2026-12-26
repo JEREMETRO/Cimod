@@ -1,5 +1,6 @@
 """Compile production timing sources; distinguish down, up, and precise ring tables."""
 from pathlib import Path
+from arrival_runtime_blob import SOURCE_SHA256
 import hashlib,json,subprocess
 ROOT=Path(__file__).resolve().parents[1]
 def git(*args):
@@ -10,10 +11,7 @@ out=ROOT/'jobs/directional-routing'/commit
 out.mkdir(parents=True,exist_ok=True)
 exe=out/'directional-harness.exe'
 assert not exe.exists(), 'Never overwrite a build; preserve its commit and hash'
-names=['Contracts.cs','ArrivalMargin.cs','AsyncTransit.cs','TransitSearch.cs','TransitTiming.cs','TransitTimingShared.cs','TransitTimedSearch.cs','TransitTimetableView.cs','TransitHeuristic.cs','TransitTopology.cs']
-sources=[ROOT/'src/runtime'/name for name in names]
-bridge=ROOT/'src/runtime/BusRoutingBridge.cs'
-if bridge.exists():sources.append(bridge)
+sources=[ROOT/'src/runtime'/name for name in SOURCE_SHA256]
 sources.append(ROOT/'src/directional_timetable_harness.cs')
 command=['C:/Windows/Microsoft.NET/Framework/v4.0.30319/csc.exe','/nologo','/platform:x86','/optimize+','/out:'+str(exe)]+list(map(str,sources))
 subprocess.run(command,check=True)
